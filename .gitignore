@@ -1,0 +1,55 @@
+# Minimal TikzEdtQt repository.
+#
+# The original checkout contains several legacy Windows/WPF/WinForms projects,
+# generated binaries, installers, Visual Studio metadata, parser test data, and
+# bundled DLLs.  The Qt port builds from TikzEdtQt plus the shared snippets data
+# kept below, so everything else is ignored by default.
+
+*
+
+# Keep repository metadata and docs.
+!.gitignore
+!README.md
+
+# Keep helper scripts used by the Qt/Linux workflow.
+!scripts/
+!scripts/**
+
+# Keep the Qt application.
+!TikzEdtQt/
+!TikzEdtQt/**
+
+# Keep the snippets data used by the Qt snippets panel.
+!TikzEdt/
+!TikzEdt/Editor/
+!TikzEdt/Editor/TheSnippets.xml
+!TikzEdt/SnippetThumbs.zip
+
+# Ignore local Qt/CMake/qmake build output even inside the kept Qt tree.
+build-*/
+cmake-build-*/
+build-ubuntu/
+TikzEdtQt/build*/
+TikzEdtQt/.qmake.stash
+TikzEdtQt/Makefile
+TikzEdtQt/*.o
+TikzEdtQt/moc_*.cpp
+TikzEdtQt/qrc_*.cpp
+TikzEdtQt/ui_*.h
+TikzEdtQt/TikzEdtQt
+
+# Ignore generated LaTeX/precompiled-header files.
+pcheaders.tex
+pcheaders.fmt
+temp_header.fmt
+*.aux
+*.log
+*.pdf
+*.synctex.gz
+
+# Ignore common editor/OS noise.
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~

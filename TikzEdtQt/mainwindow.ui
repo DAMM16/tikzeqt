@@ -118,7 +118,7 @@
           <height>408</height>
          </rect>
         </property>
-        <layout class="QHBoxLayout" name="horizontalLayout_2">
+        <layout class="QVBoxLayout" name="previewLayout">
          <item>
           <widget class="QGraphicsView" name="imgView">
            <property name="verticalScrollBarPolicy">
@@ -130,6 +130,24 @@
            <property name="sizeAdjustPolicy">
             <enum>QAbstractScrollArea::AdjustToContents</enum>
            </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QWidget" name="previewControls">
+           <layout class="QHBoxLayout" name="previewControlsLayout">
+            <property name="leftMargin">
+             <number>0</number>
+            </property>
+            <property name="topMargin">
+             <number>0</number>
+            </property>
+            <property name="rightMargin">
+             <number>0</number>
+            </property>
+            <property name="bottomMargin">
+             <number>0</number>
+            </property>
+           </layout>
           </widget>
          </item>
         </layout>
@@ -197,10 +215,14 @@
    <addaction name="actionNew"/>
    <addaction name="actionOpen"/>
    <addaction name="actionSave"/>
+   <addaction name="actionSave_As"/>
    <addaction name="separator"/>
+   <addaction name="actionPaste"/>
    <addaction name="actionCopy"/>
    <addaction name="actionCut"/>
-   <addaction name="actionPaste"/>
+   <addaction name="separator"/>
+   <addaction name="actionCompile"/>
+   <addaction name="actionStop"/>
   </widget>
   <widget class="QStatusBar" name="statusBar"/>
   <widget class="QToolBar" name="toolBar">

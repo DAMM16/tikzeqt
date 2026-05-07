@@ -1,5 +1,6 @@
 #include "pdfimageprovider.h"
 #include <QImage>
+#include <QFileInfo>
 
 
 PdfImageProvider PdfImageProvider::Instance;
@@ -8,7 +9,7 @@ PdfImageProvider::PdfImageProvider(QObject *parent) :
     QObject(parent)
 {
     doc = 0;
-    theresolution=72;
+    theresolution=240;
     document_id = 0;
 }
 
@@ -31,11 +32,14 @@ void PdfImageProvider::render()
 {
     if (doc)
     {
+        Poppler::Page *page = doc->page(0);
+        if (!page) {
+            emit statusMessage("PDF has no pages.", true);
+            return;
+        }
 
-        QImage image = doc->page(0)
-                      ->renderToImage(theresolution, theresolution);
-
-        image.save("test.png");
+        QImage image = page->renderToImage(theresolution, theresolution);
+        delete page;
 
         emit pixmapReady(QPixmap::fromImage(image));
         emit statusMessage("rendered pdf", false);
@@ -53,6 +57,11 @@ bool PdfImageProvider::setDocument(const QString &filePath)
 
     emit statusMessage("setting pdf doc: "+filePath, false);
 
+    if (!QFileInfo::exists(filePath)) {
+        emit statusMessage("PDF was not generated: " + filePath, true);
+        return false;
+    }
+
     doc = Poppler::Document::load(filePath);
     if (doc) {
         delete oldDocument;
@@ -60,6 +69,8 @@ bool PdfImageProvider::setDocument(const QString &filePath)
         doc->setRenderHint(Poppler::Document::TextAntialiasing);
 
         render();
+    } else {
+        emit statusMessage("Could not load generated PDF.", true);
     }
     return doc != 0;
 }
@@ -82,8 +93,10 @@ void PdfImageProvider::setDocumentId(int id)
 
 void PdfImageProvider::pdfReady(CompilationResult res)
 {
-    //if (res.job.document_id == document_id)
+    if (res.succeeded && QFileInfo::exists(res.outFile))
         setDocument(res.outFile);
+    else
+        emit statusMessage("No PDF produced. Check the TeX output tab.", true);
 
     emit statusMessage("Received Pdf ready.", false);
 }

@@ -24,6 +24,7 @@ void TexCompiler::processError(QProcess::ProcessError error)
 {
 
     emit statusMessage("Error on running Tex: "+QString::number(error), true);
+    emit processRunningChanged(false);
 }
 
 void TexCompiler::processReadyErr()
@@ -39,20 +40,19 @@ void TexCompiler::processReadyStd()
 
 void TexCompiler::processFinished(int exitCode, QProcess::ExitStatus exitStatus)
 {
-    emit statusMessage("Process finished "+QString::number(exitCode), false);
-    if (exitCode == 0 && exitStatus == QProcess::NormalExit)
-    {
-        QString output( process.readAllStandardOutput() );
-        currentResult.TexOutput = output;
-        emit compilationComplete(currentResult);
-    }
-    else
-    {
-        QString output( process.readAllStandardOutput() );
-        currentResult.TexOutput = output;
-        emit compilationComplete(currentResult);
-    }
+    bool ok = exitCode == 0 && exitStatus == QProcess::NormalExit;
+    currentResult.succeeded = ok;
+    emit statusMessage("Process finished "+QString::number(exitCode), !ok);
+
+    QString output(process.readAllStandardOutput());
+    QString errorOutput(process.readAllStandardError());
+    if (!errorOutput.isEmpty())
+        output += "\n\n[stderr]\n" + errorOutput;
+
+    currentResult.TexOutput = output;
+    emit compilationComplete(currentResult);
     emit processRunningChanged(false);
+    startPendingJob();
 }
 
 void TexCompiler::processStarted()
@@ -71,6 +71,27 @@ void TexCompiler::compile(CompileJob job)
 
 }
 
+void TexCompiler::stop()
+{
+    if (process.state() == QProcess::NotRunning)
+        return;
+
+    process.kill();
+    emit statusMessage("Compilation stopped.", true);
+    emit processRunningChanged(false);
+}
+
+QString TexCompiler::buildTexDocument(const QString &code) const
+{
+    if (code.contains("\\documentclass") || code.contains("\\begin{document}"))
+        return code;
+
+    return TEGlobals::Instance.getTexPreamble()
+            + "\n\\begin{document}\n"
+            + code
+            + "\n\\end{document}\n";
+}
+
 void TexCompiler::compileHeaders()
 {
 
@@ -84,7 +105,7 @@ void TexCompiler::compileHeaders()
     {
         emit statusMessage("Generating precompiled headers...", false);
         QTextStream stream(&file);
-        stream << TEGlobals::Instance.getTexPreamble() << endl;
+        stream << TEGlobals::Instance.getTexPreamble() << Qt::endl;
         file.close();
 
         //emit processRunningChanged(true);
@@ -127,7 +148,7 @@ void TexCompiler::startPendingJob()
             if (file.open(QIODevice::ReadWrite))
             {
                 QTextStream stream(&file);
-                stream << TEGlobals::Instance.getTexPreamble() << endl;
+                stream << TEGlobals::Instance.getTexPreamble() << Qt::endl;
                 file.close();
 
                 emit processRunningChanged(true);
@@ -164,6 +185,8 @@ void TexCompiler::startPendingJob()
             QString tempPath(TEGlobals::appendPath( QDir::tempPath(),(QString)"tetemp.tex"));
 
             currentResult.outFile = TEGlobals::appendPath( QDir::tempPath(),(QString)"tetemp.pdf");
+            currentResult.succeeded = false;
+            QFile::remove(currentResult.outFile);
 
             QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
             env.insert("PATH", env.value("PATH") + ":/usr/texbin");
@@ -171,22 +194,17 @@ void TexCompiler::startPendingJob()
             process.setWorkingDirectory(QDir::tempPath());
 
             QFile file(tempPath);
-            if (file.open(QIODevice::ReadWrite))
+            if (file.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text))
             {
                 QTextStream stream(&file);
-                //s.WriteLine("%& " + Helper.GetPrecompiledHeaderShortFilePath() );
-                //                            s.WriteLine("\\begin{document}");
-                stream << "%&"
-                       << TEGlobals::Instance.getPrecompiledHeaderShortFMTPath()
-                       << endl
-                       << "\\begin{document}" << endl
-                       << currentJob.code << endl
-                       << "\\end{document}";
+                stream << buildTexDocument(currentJob.code);
                 file.close();
 
                 emit processRunningChanged(true);
                 QStringList args;
-                args << tempPath;
+                args << "-interaction=nonstopmode"
+                     << "-halt-on-error"
+                     << tempPath;
                 process.start(TEGlobals::Instance.getPdfLatexPath(), args);
                 emit statusMessage("Running pdflatex "+args.join(" "), false);
             }

@@ -1072,6 +1072,20 @@
     <SampleCode>
       \usetikzlibrary {circuits.ee.IEC}
       \begin{tikzpicture}[circuit ee IEC]
+      \draw (0,0) to [resistor={ohm=6}] (1.5,0);
+      \end{tikzpicture}
+    </SampleCode>
+    <Dependencies>circuit.ee.IEC</Dependencies>
+  </SnippetsTable>
+  <SnippetsTable>
+    <ID>129</ID>
+    <Name>Resistor var</Name>
+    <Category>Circuit diagrams</Category>
+    <Description />
+    <SnippetCode>resistor_var</SnippetCode>
+    <SampleCode>
+      \usetikzlibrary {circuits.ee.IEC}
+      \begin{tikzpicture}[circuit ee IEC,set resistor graphic=var resistor IEC graphic]
       \draw (0,0) to [resistor={ohm=5}] (1.5,0);
       \end{tikzpicture}
     </SampleCode>

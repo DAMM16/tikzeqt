@@ -26,11 +26,15 @@ private:
     QRegExp commentEndExpression;
 
     QTextCharFormat keywordFormat;
-    QTextCharFormat classFormat;
+    QTextCharFormat environmentFormat;
+    QTextCharFormat tikzCommandFormat;
+    QTextCharFormat genericCommandFormat;
+    QTextCharFormat optionFormat;
+    QTextCharFormat coordinateFormat;
+    QTextCharFormat numberFormat;
+    QTextCharFormat braceFormat;
     QTextCharFormat singleLineCommentFormat;
-    QTextCharFormat multiLineCommentFormat;
     QTextCharFormat quotationFormat;
-    QTextCharFormat functionFormat;
 
 
 signals:

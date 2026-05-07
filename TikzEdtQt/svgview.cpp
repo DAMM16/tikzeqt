@@ -44,12 +44,10 @@
 #include <QMouseEvent>
 #include <QGraphicsRectItem>
 #include <QGraphicsSvgItem>
+#include <QOpenGLWidget>
 #include <QPaintEvent>
+#include <QSurfaceFormat>
 #include <qmath.h>
-
-#ifndef QT_NO_OPENGL
-#include <QGLWidget>
-#endif
 
 SvgView::SvgView(QWidget *parent)
     : QGraphicsView(parent)
@@ -127,9 +125,12 @@ void SvgView::setRenderer(RendererType type)
     m_renderer = type;
 
     if (m_renderer == OpenGL) {
-#ifndef QT_NO_OPENGL
-        setViewport(new QGLWidget(QGLFormat(QGL::SampleBuffers)));
-#endif
+        QSurfaceFormat format;
+        format.setSamples(4);
+
+        QOpenGLWidget *openGLWidget = new QOpenGLWidget;
+        openGLWidget->setFormat(format);
+        setViewport(openGLWidget);
     } else {
         setViewport(new QWidget);
     }
@@ -137,11 +138,7 @@ void SvgView::setRenderer(RendererType type)
 
 void SvgView::setHighQualityAntialiasing(bool highQualityAntialiasing)
 {
-#ifndef QT_NO_OPENGL
     setRenderHint(QPainter::HighQualityAntialiasing, highQualityAntialiasing);
-#else
-    Q_UNUSED(highQualityAntialiasing);
-#endif
 }
 
 void SvgView::setViewBackground(bool enable)
@@ -181,8 +178,7 @@ void SvgView::paintEvent(QPaintEvent *event)
 
 void SvgView::wheelEvent(QWheelEvent *event)
 {
-    qreal factor = qPow(1.2, event->delta() / 240.0);
+    qreal factor = qPow(1.2, event->angleDelta().y() / 240.0);
     scale(factor, factor);
     event->accept();
 }
-

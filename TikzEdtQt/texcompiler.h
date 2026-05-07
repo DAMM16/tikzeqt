@@ -13,11 +13,11 @@ struct CompileJob
     CompileJob() {}
     CompileJob(QString tcode, QString tfile) : code(tcode), file(tfile) {}
 
-    CompileJobType job_type;
+    CompileJobType job_type = JOB_TYPE_PREVIEW;
 
 
-    int document_id;
-    int job_id;
+    int document_id = 0;
+    int job_id = 0;
     QString code;
     QString file;
 
@@ -29,6 +29,7 @@ struct CompilationResult
     QString outFile;
 
     QString TexOutput;
+    bool succeeded = false;
 
     CompileJob job;
 };
@@ -47,6 +48,7 @@ signals:
 public slots:
     void compile( CompileJob job);
     void compileHeaders();
+    void stop();
 
 protected slots:
     void processFinished(int exitCode, QProcess::ExitStatus exitStatus);
@@ -63,6 +65,7 @@ protected:
     int jobId = 0;
 
     void startPendingJob();
+    QString buildTexDocument(const QString &code) const;
 
 
 

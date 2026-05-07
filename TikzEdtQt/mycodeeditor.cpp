@@ -1,15 +1,26 @@
 
 #include <QtWidgets>
+#include <algorithm>
 
 #include "mycodeeditor.h"
 
 MyCodeEditor::MyCodeEditor(QWidget *parent) : QPlainTextEdit(parent)
 {
     lineNumberArea = new LineNumberArea(this);
+    normalCursorWidth = cursorWidth();
 
     connect(this, SIGNAL(blockCountChanged(int)), this, SLOT(updateLineNumberAreaWidth(int)));
     connect(this, SIGNAL(updateRequest(QRect,int)), this, SLOT(updateLineNumberArea(QRect,int)));
     connect(this, SIGNAL(cursorPositionChanged()), this, SLOT(highlightCurrentLine()));
+    connect(this, SIGNAL(textChanged()), this, SLOT(updateEditorHighlights()));
+
+    secondaryCaretBlinkTimer = new QTimer(this);
+    secondaryCaretBlinkTimer->setInterval(530);
+    connect(secondaryCaretBlinkTimer, &QTimer::timeout, this, [this]() {
+        secondaryCaretsVisible = !secondaryCaretsVisible;
+        viewport()->update();
+    });
+    secondaryCaretBlinkTimer->start();
 
     updateLineNumberAreaWidth(0);
     highlightCurrentLine();
@@ -31,7 +42,7 @@ int MyCodeEditor::lineNumberAreaWidth()
         ++digits;
     }
 
-    int space = 3 + fontMetrics().width(QLatin1Char('9')) * digits;
+    int space = 3 + fontMetrics().horizontalAdvance(QLatin1Char('9')) * digits;
 
     return space;
 }
@@ -56,7 +67,268 @@ void MyCodeEditor::resizeEvent(QResizeEvent *e)
     lineNumberArea->setGeometry(QRect(cr.left(), cr.top(), lineNumberAreaWidth(), cr.height()));
 }
 
+void MyCodeEditor::keyPressEvent(QKeyEvent *event)
+{
+    if (event->matches(QKeySequence::Copy)) {
+        copyLineAware();
+        event->accept();
+        return;
+    }
+
+    if (event->matches(QKeySequence::Cut)) {
+        cutLineAware();
+        event->accept();
+        return;
+    }
+
+    if (event->key() == Qt::Key_D && (event->modifiers() & Qt::ControlModifier)) {
+        addNextOccurrenceCursor();
+        event->accept();
+        return;
+    }
+
+    if (hasMultiCursorState()) {
+        if (event->key() == Qt::Key_Escape) {
+            clearSecondaryCursors();
+            event->accept();
+            return;
+        }
+
+        if (event->key() == Qt::Key_Backspace) {
+            applyBackspaceToCursors();
+            event->accept();
+            return;
+        }
+
+        if (event->key() == Qt::Key_Delete) {
+            applyDeleteToCursors();
+            event->accept();
+            return;
+        }
+
+        if (handleMultiCursorNavigation(event)) {
+            event->accept();
+            return;
+        }
+
+        if (!event->text().isEmpty()
+                && !(event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))) {
+            applyTextToCursors(event->text());
+            event->accept();
+            return;
+        }
+    }
+
+    if (event->matches(QKeySequence::InsertParagraphSeparator)
+            || event->key() == Qt::Key_Return
+            || event->key() == Qt::Key_Enter) {
+        QPlainTextEdit::keyPressEvent(event);
+        return;
+    }
+
+    if (multiLineEditEnabled && hasMultiBlockSelection()) {
+        if (event->key() == Qt::Key_Backspace) {
+            backspaceInSelectedBlocks();
+            event->accept();
+            return;
+        }
+
+        if (!event->text().isEmpty()
+                && !(event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))) {
+            insertTextInSelectedBlocks(event->text());
+            event->accept();
+            return;
+        }
+    }
+
+    QPlainTextEdit::keyPressEvent(event);
+}
+
+void MyCodeEditor::copyLineAware()
+{
+    if (textCursor().hasSelection()) {
+        copy();
+        return;
+    }
+
+    QApplication::clipboard()->setText(currentLineForClipboard());
+}
+
+void MyCodeEditor::cutLineAware()
+{
+    if (textCursor().hasSelection()) {
+        cut();
+        return;
+    }
+
+    QApplication::clipboard()->setText(currentLineForClipboard());
+    removeCurrentLine();
+}
+
+void MyCodeEditor::mousePressEvent(QMouseEvent *event)
+{
+    if (event->button() == Qt::LeftButton && (event->modifiers() & Qt::AltModifier)) {
+        QTextCursor cursor = cursorForPosition(event->pos());
+        cursor.clearSelection();
+        addSecondaryCursor(cursor);
+        event->accept();
+        return;
+    }
+
+    if (!(event->modifiers() & Qt::ControlModifier))
+        clearSecondaryCursors();
+
+    QPlainTextEdit::mousePressEvent(event);
+}
+
+void MyCodeEditor::paintEvent(QPaintEvent *event)
+{
+    QPlainTextEdit::paintEvent(event);
+    drawSecondaryCarets();
+}
+
+void MyCodeEditor::toggleCommentSelection()
+{
+    QTextCursor cursor = textCursor();
+    int start = qMin(cursor.selectionStart(), cursor.selectionEnd());
+    int end = qMax(cursor.selectionStart(), cursor.selectionEnd());
+
+    QTextBlock startBlock = document()->findBlock(start);
+    QTextBlock endBlock = document()->findBlock(end);
+    if (end > start && endBlock.position() == end)
+        endBlock = endBlock.previous();
+
+    bool uncomment = true;
+    for (QTextBlock block = startBlock; block.isValid() && block.blockNumber() <= endBlock.blockNumber(); block = block.next()) {
+        QString text = block.text();
+        int firstNonSpace = 0;
+        while (firstNonSpace < text.length() && text[firstNonSpace].isSpace())
+            ++firstNonSpace;
+        if (firstNonSpace >= text.length())
+            continue;
+        if (text[firstNonSpace] != '%') {
+            uncomment = false;
+            break;
+        }
+    }
+
+    QTextCursor editCursor(document());
+    editCursor.beginEditBlock();
+    for (QTextBlock block = endBlock; block.isValid() && block.blockNumber() >= startBlock.blockNumber(); block = block.previous()) {
+        QString text = block.text();
+        int firstNonSpace = 0;
+        while (firstNonSpace < text.length() && text[firstNonSpace].isSpace())
+            ++firstNonSpace;
+
+        editCursor.setPosition(block.position() + firstNonSpace);
+        if (uncomment) {
+            if (firstNonSpace < text.length() && text[firstNonSpace] == '%') {
+                editCursor.deleteChar();
+                if (editCursor.document()->characterAt(editCursor.position()) == QLatin1Char(' '))
+                    editCursor.deleteChar();
+            }
+        } else {
+            editCursor.insertText("% ");
+        }
+
+        if (block == startBlock)
+            break;
+    }
+    editCursor.endEditBlock();
+}
+
+void MyCodeEditor::setMultiLineEditEnabled(bool enabled)
+{
+    multiLineEditEnabled = enabled;
+}
+
+QString MyCodeEditor::currentLineForClipboard() const
+{
+    QTextBlock block = textCursor().block();
+    QString text = block.text();
+    if (block.next().isValid())
+        text += "\n";
+    return text;
+}
+
+void MyCodeEditor::removeCurrentLine()
+{
+    QTextBlock block = textCursor().block();
+    if (!block.isValid())
+        return;
+
+    QTextCursor cursor(document());
+    int start = block.position();
+    int end = start + block.text().length();
+    if (block.next().isValid())
+        ++end;
+    else if (block.previous().isValid())
+        start = block.previous().position() + block.previous().text().length();
+
+    cursor.setPosition(start);
+    cursor.setPosition(end, QTextCursor::KeepAnchor);
+    cursor.removeSelectedText();
+    setTextCursor(cursor);
+}
+
+void MyCodeEditor::setSearchText(const QString &text)
+{
+    searchText = text;
+    updateEditorHighlights();
+}
+
+void MyCodeEditor::clearSearch()
+{
+    searchText.clear();
+    updateEditorHighlights();
+}
+
+bool MyCodeEditor::findNextSearchMatch()
+{
+    if (searchText.isEmpty())
+        return false;
+
+    QTextCursor found = document()->find(searchText, textCursor());
+    if (found.isNull()) {
+        QTextCursor start(document());
+        start.movePosition(QTextCursor::Start);
+        found = document()->find(searchText, start);
+    }
+
+    if (found.isNull())
+        return false;
+
+    setTextCursor(found);
+    ensureCursorVisible();
+    return true;
+}
+
+bool MyCodeEditor::findPreviousSearchMatch()
+{
+    if (searchText.isEmpty())
+        return false;
+
+    QTextCursor found = document()->find(searchText, textCursor(), QTextDocument::FindBackward);
+    if (found.isNull()) {
+        QTextCursor end(document());
+        end.movePosition(QTextCursor::End);
+        found = document()->find(searchText, end, QTextDocument::FindBackward);
+    }
+
+    if (found.isNull())
+        return false;
+
+    setTextCursor(found);
+    ensureCursorVisible();
+    return true;
+}
+
 void MyCodeEditor::highlightCurrentLine()
+{
+    updateEditorHighlights();
+}
+
+void MyCodeEditor::updateEditorHighlights()
 {
     QList<QTextEdit::ExtraSelection> extraSelections;
 
@@ -72,13 +344,19 @@ void MyCodeEditor::highlightCurrentLine()
         extraSelections.append(selection);
     }
 
+    updateSearchMatches(extraSelections);
+    updateMultiCursorSelections(extraSelections);
+    updateBracketMatches(extraSelections);
+
     setExtraSelections(extraSelections);
+    lineNumberArea->update();
+    viewport()->update();
 }
 
 void MyCodeEditor::lineNumberAreaPaintEvent(QPaintEvent *event)
 {
     QPainter painter(lineNumberArea);
-    painter.fillRect(event->rect(), Qt::lightGray);
+    painter.fillRect(event->rect(), QColor(238, 240, 244));
 
 
     QTextBlock block = firstVisibleBlock();
@@ -89,8 +367,10 @@ void MyCodeEditor::lineNumberAreaPaintEvent(QPaintEvent *event)
     while (block.isValid() && top <= event->rect().bottom()) {
         if (block.isVisible() && bottom >= event->rect().top()) {
             QString number = QString::number(blockNumber + 1);
-            painter.setPen(Qt::black);
-            painter.drawText(0, top, lineNumberArea->width(), fontMetrics().height(),
+            painter.setPen(textCursor().blockNumber() == blockNumber
+                           ? QColor(35, 65, 120)
+                           : QColor(110, 115, 125));
+            painter.drawText(0, top, lineNumberArea->width() - 4, fontMetrics().height(),
                              Qt::AlignRight, number);
         }
 
@@ -99,4 +379,477 @@ void MyCodeEditor::lineNumberAreaPaintEvent(QPaintEvent *event)
         bottom = top + (int) blockBoundingRect(block).height();
         ++blockNumber;
     }
+}
+
+bool MyCodeEditor::hasMultiBlockSelection() const
+{
+    QTextCursor cursor = textCursor();
+    if (!cursor.hasSelection())
+        return false;
+
+    QTextBlock startBlock = document()->findBlock(cursor.selectionStart());
+    QTextBlock endBlock = document()->findBlock(cursor.selectionEnd());
+    return startBlock.isValid() && endBlock.isValid() && startBlock.blockNumber() != endBlock.blockNumber();
+}
+
+void MyCodeEditor::insertTextInSelectedBlocks(const QString &text)
+{
+    QTextCursor cursor = textCursor();
+    int start = qMin(cursor.selectionStart(), cursor.selectionEnd());
+    int end = qMax(cursor.selectionStart(), cursor.selectionEnd());
+    int column = cursor.positionInBlock();
+
+    QTextBlock startBlock = document()->findBlock(start);
+    QTextBlock endBlock = document()->findBlock(end);
+    if (endBlock.position() == end)
+        endBlock = endBlock.previous();
+
+    QTextCursor editCursor(document());
+    editCursor.beginEditBlock();
+    for (QTextBlock block = endBlock; block.isValid() && block.blockNumber() >= startBlock.blockNumber(); block = block.previous()) {
+        int insertColumn = qMin(column, block.length() - 1);
+        editCursor.setPosition(block.position() + insertColumn);
+        editCursor.insertText(text);
+
+        if (block == startBlock)
+            break;
+    }
+    editCursor.endEditBlock();
+}
+
+void MyCodeEditor::backspaceInSelectedBlocks()
+{
+    QTextCursor cursor = textCursor();
+    int start = qMin(cursor.selectionStart(), cursor.selectionEnd());
+    int end = qMax(cursor.selectionStart(), cursor.selectionEnd());
+    int column = cursor.positionInBlock();
+    if (column <= 0)
+        return;
+
+    QTextBlock startBlock = document()->findBlock(start);
+    QTextBlock endBlock = document()->findBlock(end);
+    if (endBlock.position() == end)
+        endBlock = endBlock.previous();
+
+    QTextCursor editCursor(document());
+    editCursor.beginEditBlock();
+    for (QTextBlock block = endBlock; block.isValid() && block.blockNumber() >= startBlock.blockNumber(); block = block.previous()) {
+        if (block.length() - 1 >= column) {
+            editCursor.setPosition(block.position() + column - 1);
+            editCursor.deleteChar();
+        }
+
+        if (block == startBlock)
+            break;
+    }
+    editCursor.endEditBlock();
+}
+
+void MyCodeEditor::addSecondaryCursor(const QTextCursor &cursor)
+{
+    for (const QTextCursor &existing : secondaryCursors) {
+        if (cursorHasSameRange(existing, cursor))
+            return;
+    }
+
+    if (!cursorHasSameRange(textCursor(), cursor))
+        secondaryCursors.append(cursor);
+
+    secondaryCaretsVisible = true;
+    syncNativeCursorVisibility();
+    updateEditorHighlights();
+}
+
+void MyCodeEditor::addNextOccurrenceCursor()
+{
+    QTextCursor primary = textCursor();
+    if (!primary.hasSelection()) {
+        primary = cursorForWordUnderPrimaryCursor();
+        if (!primary.hasSelection())
+            return;
+        setTextCursor(primary);
+    }
+
+    QString needle = primary.selectedText();
+    if (needle.isEmpty())
+        return;
+
+    QTextCursor start = primary;
+    for (const QTextCursor &cursor : secondaryCursors) {
+        if (cursor.selectionEnd() > start.selectionEnd())
+            start = cursor;
+    }
+    start.setPosition(start.selectionEnd());
+
+    QTextCursor searchCursor = start;
+    bool wrapped = false;
+    while (true) {
+        QTextCursor found = document()->find(needle, searchCursor);
+        if (found.isNull()) {
+            if (wrapped)
+                return;
+            wrapped = true;
+            searchCursor = QTextCursor(document());
+            searchCursor.movePosition(QTextCursor::Start);
+            continue;
+        }
+
+        bool exists = cursorHasSameRange(primary, found);
+        for (const QTextCursor &cursor : secondaryCursors)
+            exists = exists || cursorHasSameRange(cursor, found);
+
+        if (!exists) {
+            addSecondaryCursor(found);
+            return;
+        }
+
+        searchCursor = found;
+        searchCursor.setPosition(found.selectionEnd());
+    }
+}
+
+void MyCodeEditor::clearSecondaryCursors()
+{
+    if (secondaryCursors.isEmpty())
+        return;
+
+    secondaryCursors.clear();
+    secondaryCaretsVisible = true;
+    syncNativeCursorVisibility();
+    updateEditorHighlights();
+}
+
+bool MyCodeEditor::hasMultiCursorState() const
+{
+    return !secondaryCursors.isEmpty();
+}
+
+void MyCodeEditor::applyTextToCursors(const QString &text)
+{
+    QVector<QTextCursor> cursors = allEditCursors();
+    QVector<int> order;
+    for (int i = 0; i < cursors.size(); ++i)
+        order.append(i);
+    std::sort(order.begin(), order.end(), [&](int left, int right) {
+        return cursors[left].selectionStart() > cursors[right].selectionStart();
+    });
+
+    QTextCursor editCursor(document());
+    editCursor.beginEditBlock();
+    for (int index : order)
+        cursors[index].insertText(text);
+    editCursor.endEditBlock();
+
+    secondaryCursors.clear();
+    for (int i = 1; i < cursors.size(); ++i)
+        secondaryCursors.append(cursors[i]);
+
+    if (!cursors.isEmpty())
+        setTextCursor(cursors.first());
+    syncNativeCursorVisibility();
+    updateEditorHighlights();
+}
+
+void MyCodeEditor::applyBackspaceToCursors()
+{
+    QVector<QTextCursor> cursors = allEditCursors();
+    QVector<int> order;
+    for (int i = 0; i < cursors.size(); ++i)
+        order.append(i);
+    std::sort(order.begin(), order.end(), [&](int left, int right) {
+        return cursors[left].selectionStart() > cursors[right].selectionStart();
+    });
+
+    QTextCursor editCursor(document());
+    editCursor.beginEditBlock();
+    for (int index : order) {
+        QTextCursor &cursor = cursors[index];
+        if (cursor.hasSelection()) {
+            cursor.removeSelectedText();
+        } else if (cursor.position() > 0) {
+            cursor.deletePreviousChar();
+        }
+    }
+    editCursor.endEditBlock();
+
+    secondaryCursors.clear();
+    for (int i = 1; i < cursors.size(); ++i)
+        secondaryCursors.append(cursors[i]);
+
+    if (!cursors.isEmpty())
+        setTextCursor(cursors.first());
+    syncNativeCursorVisibility();
+    updateEditorHighlights();
+}
+
+void MyCodeEditor::applyDeleteToCursors()
+{
+    QVector<QTextCursor> cursors = allEditCursors();
+    QVector<int> order;
+    for (int i = 0; i < cursors.size(); ++i)
+        order.append(i);
+    std::sort(order.begin(), order.end(), [&](int left, int right) {
+        return cursors[left].selectionStart() > cursors[right].selectionStart();
+    });
+
+    QTextCursor editCursor(document());
+    editCursor.beginEditBlock();
+    for (int index : order) {
+        QTextCursor &cursor = cursors[index];
+        if (cursor.hasSelection())
+            cursor.removeSelectedText();
+        else
+            cursor.deleteChar();
+    }
+    editCursor.endEditBlock();
+
+    secondaryCursors.clear();
+    for (int i = 1; i < cursors.size(); ++i)
+        secondaryCursors.append(cursors[i]);
+
+    if (!cursors.isEmpty())
+        setTextCursor(cursors.first());
+    syncNativeCursorVisibility();
+    updateEditorHighlights();
+}
+
+bool MyCodeEditor::moveAllCursors(QTextCursor::MoveOperation operation, QTextCursor::MoveMode mode)
+{
+    QVector<QTextCursor> cursors = allEditCursors();
+    if (cursors.isEmpty())
+        return false;
+
+    for (QTextCursor &cursor : cursors)
+        cursor.movePosition(operation, mode);
+
+    setTextCursor(cursors.first());
+    secondaryCursors.clear();
+    for (int i = 1; i < cursors.size(); ++i)
+        secondaryCursors.append(cursors[i]);
+
+    secondaryCaretsVisible = true;
+    syncNativeCursorVisibility();
+    ensureCursorVisible();
+    updateEditorHighlights();
+    return true;
+}
+
+bool MyCodeEditor::handleMultiCursorNavigation(QKeyEvent *event)
+{
+    QTextCursor::MoveMode mode = (event->modifiers() & Qt::ShiftModifier)
+            ? QTextCursor::KeepAnchor
+            : QTextCursor::MoveAnchor;
+
+    bool wordMode = event->modifiers() & Qt::ControlModifier;
+    switch (event->key()) {
+    case Qt::Key_Left:
+        return moveAllCursors(wordMode ? QTextCursor::WordLeft : QTextCursor::Left, mode);
+    case Qt::Key_Right:
+        return moveAllCursors(wordMode ? QTextCursor::WordRight : QTextCursor::Right, mode);
+    case Qt::Key_Up:
+        return moveAllCursors(QTextCursor::Up, mode);
+    case Qt::Key_Down:
+        return moveAllCursors(QTextCursor::Down, mode);
+    case Qt::Key_Home:
+        return moveAllCursors(event->modifiers() & Qt::ControlModifier
+                              ? QTextCursor::Start
+                              : QTextCursor::StartOfLine,
+                              mode);
+    case Qt::Key_End:
+        return moveAllCursors(event->modifiers() & Qt::ControlModifier
+                              ? QTextCursor::End
+                              : QTextCursor::EndOfLine,
+                              mode);
+    default:
+        return false;
+    }
+}
+
+void MyCodeEditor::syncNativeCursorVisibility()
+{
+    setCursorWidth(hasMultiCursorState() ? 0 : normalCursorWidth);
+}
+
+QVector<QTextCursor> MyCodeEditor::allEditCursors() const
+{
+    QVector<QTextCursor> cursors;
+    cursors.append(textCursor());
+    for (const QTextCursor &cursor : secondaryCursors)
+        cursors.append(cursor);
+    return cursors;
+}
+
+bool MyCodeEditor::cursorHasSameRange(const QTextCursor &left, const QTextCursor &right) const
+{
+    return left.selectionStart() == right.selectionStart()
+            && left.selectionEnd() == right.selectionEnd();
+}
+
+QTextCursor MyCodeEditor::cursorForWordUnderPrimaryCursor() const
+{
+    QTextCursor cursor = textCursor();
+    cursor.select(QTextCursor::WordUnderCursor);
+    return cursor;
+}
+
+void MyCodeEditor::updateMultiCursorSelections(QList<QTextEdit::ExtraSelection> &selections)
+{
+    QTextCharFormat selectionFormat;
+    selectionFormat.setBackground(QColor(120, 170, 230, 105));
+
+    QVector<QTextCursor> cursors = allEditCursors();
+    for (const QTextCursor &cursor : cursors) {
+        if (!cursor.hasSelection())
+            continue;
+
+        QTextEdit::ExtraSelection selection;
+        selection.cursor = cursor;
+        selection.format = selectionFormat;
+        selections.append(selection);
+    }
+}
+
+void MyCodeEditor::drawSecondaryCarets()
+{
+    if (secondaryCursors.isEmpty() || !secondaryCaretsVisible)
+        return;
+
+    QPainter painter(viewport());
+    QPen pen(QColor(25, 95, 210), 2);
+    pen.setCosmetic(true);
+    painter.setPen(pen);
+
+    QVector<QTextCursor> cursors = allEditCursors();
+    for (const QTextCursor &cursor : cursors) {
+        QRect rect = cursorRect(cursor);
+        painter.drawLine(rect.topLeft(), rect.bottomLeft());
+    }
+}
+
+void MyCodeEditor::updateSearchMatches(QList<QTextEdit::ExtraSelection> &selections)
+{
+    if (searchText.isEmpty())
+        return;
+
+    QTextCursor cursor(document());
+    cursor.movePosition(QTextCursor::Start);
+
+    QTextCharFormat matchFormat;
+    matchFormat.setBackground(QColor(255, 224, 120));
+
+    while (true) {
+        cursor = document()->find(searchText, cursor);
+        if (cursor.isNull())
+            break;
+
+        QTextEdit::ExtraSelection selection;
+        selection.cursor = cursor;
+        selection.format = matchFormat;
+        selections.append(selection);
+    }
+}
+
+void MyCodeEditor::updateBracketMatches(QList<QTextEdit::ExtraSelection> &selections)
+{
+    QTextCursor cursor = textCursor();
+    int position = cursor.position();
+    QString text = document()->toPlainText();
+    if (text.isEmpty())
+        return;
+
+    int bracketPosition = -1;
+    QChar bracket;
+    if (position > 0 && (isOpeningBracket(text[position - 1]) || isClosingBracket(text[position - 1]))) {
+        bracketPosition = position - 1;
+        bracket = text[bracketPosition];
+    } else if (position < text.length()
+               && (isOpeningBracket(text[position]) || isClosingBracket(text[position]))) {
+        bracketPosition = position;
+        bracket = text[bracketPosition];
+    }
+
+    if (bracketPosition < 0)
+        return;
+
+    int matchPosition = matchingBracketPosition(bracketPosition, bracket);
+
+    QTextCharFormat bracketFormat;
+    bracketFormat.setBackground(matchPosition >= 0 ? QColor(170, 215, 255) : QColor(255, 155, 155));
+    bracketFormat.setForeground(Qt::black);
+
+    QTextEdit::ExtraSelection current;
+    current.cursor = QTextCursor(document());
+    current.cursor.setPosition(bracketPosition);
+    current.cursor.setPosition(bracketPosition + 1, QTextCursor::KeepAnchor);
+    current.format = bracketFormat;
+    selections.append(current);
+
+    if (matchPosition >= 0) {
+        QTextEdit::ExtraSelection match;
+        match.cursor = QTextCursor(document());
+        match.cursor.setPosition(matchPosition);
+        match.cursor.setPosition(matchPosition + 1, QTextCursor::KeepAnchor);
+        match.format = bracketFormat;
+        selections.append(match);
+    }
+}
+
+bool MyCodeEditor::isOpeningBracket(QChar ch) const
+{
+    return ch == '(' || ch == '[' || ch == '{';
+}
+
+bool MyCodeEditor::isClosingBracket(QChar ch) const
+{
+    return ch == ')' || ch == ']' || ch == '}';
+}
+
+QChar MyCodeEditor::matchingBracket(QChar ch) const
+{
+    if (ch == '(')
+        return ')';
+    if (ch == '[')
+        return ']';
+    if (ch == '{')
+        return '}';
+    if (ch == ')')
+        return '(';
+    if (ch == ']')
+        return '[';
+    if (ch == '}')
+        return '{';
+    return QChar();
+}
+
+int MyCodeEditor::matchingBracketPosition(int position, QChar bracket) const
+{
+    QString text = document()->toPlainText();
+    QChar match = matchingBracket(bracket);
+    if (match.isNull())
+        return -1;
+
+    int depth = 0;
+    if (isOpeningBracket(bracket)) {
+        for (int i = position + 1; i < text.length(); ++i) {
+            if (text[i] == bracket)
+                ++depth;
+            else if (text[i] == match) {
+                if (depth == 0)
+                    return i;
+                --depth;
+            }
+        }
+    } else {
+        for (int i = position - 1; i >= 0; --i) {
+            if (text[i] == bracket)
+                ++depth;
+            else if (text[i] == match) {
+                if (depth == 0)
+                    return i;
+                --depth;
+            }
+        }
+    }
+
+    return -1;
 }

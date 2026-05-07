@@ -71,4 +71,18 @@
         <file>images/spheres.svg</file>
         <file>images/cubic.svg</file>
     </qresource>
+    <qresource prefix="/wysiwyg">
+        <file>images/wysiwyg/base_cursor.png</file>
+        <file>images/wysiwyg/bmpvert.png</file>
+        <file>images/wysiwyg/edge.png</file>
+        <file>images/wysiwyg/path.png</file>
+        <file>images/wysiwyg/Smooth.png</file>
+        <file>images/wysiwyg/Bezier.png</file>
+        <file>images/wysiwyg/Rectangle.png</file>
+        <file>images/wysiwyg/Ellipse.png</file>
+        <file>images/wysiwyg/arc.png</file>
+        <file>images/wysiwyg/arcedit.png</file>
+        <file>images/wysiwyg/grid.png</file>
+        <file>images/wysiwyg/radial.png</file>
+    </qresource>
 </RCC>

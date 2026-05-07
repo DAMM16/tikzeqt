@@ -3,6 +3,7 @@
 #include "pdfimageprovider.h"
 #include "teglobals.h"
 #include <QApplication>
+#include <QTimer>
 
 int main(int argc, char *argv[])
 {
@@ -23,5 +24,6 @@ int main(int argc, char *argv[])
     w.StatusMessage("Welcome to TikzEdt", false);
     w.StatusMessage("Application directory is "+TEGlobals::Instance.getAppDirectory(), false);
     w.StatusMessage("Settings directory is "+TEGlobals::Instance.getSettingsDirectory(), false);
+    QTimer::singleShot(0, &w, SLOT(ScheduleRecompile()));
     return a.exec();
 }

@@ -13,6 +13,7 @@ qtHaveModule(opengl): QT += opengl
 TARGET = TikzEdtQt
 TEMPLATE = app
 
+DEFINES += TIKZEDT_REPO_DIR=\\\"$$PWD/..\\\"
 
 SOURCES += main.cpp\
         mainwindow.cpp \
@@ -41,5 +42,8 @@ RESOURCES += \
 OTHER_FILES += \
     make_headers.sh
 
-INCLUDEPATH  += /usr/include/poppler/qt5
-LIBS         += -L/usr/lib -lpoppler-qt5
+CONFIG += c++11 link_pkgconfig
+PKGCONFIG += poppler-qt5
+
+target.path = /usr/local/bin
+INSTALLS += target

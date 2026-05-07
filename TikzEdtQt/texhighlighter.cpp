@@ -1,5 +1,6 @@
 #include "texhighlighter.h"
 #include <QtCore>
+#include <QColor>
 
 
 TexHighlighter::TexHighlighter(QTextDocument *parent) :
@@ -7,51 +8,71 @@ TexHighlighter::TexHighlighter(QTextDocument *parent) :
 {
     HighlightingRule rule;
 
-         keywordFormat.setForeground(Qt::darkBlue);
-         keywordFormat.setFontWeight(QFont::Bold);
-         QStringList keywordPatterns;
-         keywordPatterns << "\\bchar\\b" << "\\bclass\\b" << "\\bconst\\b"
-                         << "\\bdouble\\b" << "\\benum\\b" << "\\bexplicit\\b"
-                         << "\\bfriend\\b" << "\\binline\\b" << "\\bint\\b"
-                         << "\\blong\\b" << "\\bnamespace\\b" << "\\boperator\\b"
-                         << "\\bprivate\\b" << "\\bprotected\\b" << "\\bpublic\\b"
-                         << "\\bshort\\b" << "\\bsignals\\b" << "\\bsigned\\b"
-                         << "\\bslots\\b" << "\\bstatic\\b" << "\\bstruct\\b"
-                         << "\\btemplate\\b" << "\\btypedef\\b" << "\\btypename\\b"
-                         << "\\bunion\\b" << "\\bunsigned\\b" << "\\bvirtual\\b"
-                         << "\\bvoid\\b" << "\\bvolatile\\b";
-         foreach (const QString &pattern, keywordPatterns) {
-             rule.pattern = QRegExp(pattern);
-             rule.format = keywordFormat;
-             highlightingRules.append(rule);
-         }
+    keywordFormat.setForeground(QColor(120, 45, 160));
+    keywordFormat.setFontWeight(QFont::Bold);
+    QStringList keywords;
+    keywords << "documentclass" << "usepackage" << "usetikzlibrary" << "tikzset"
+             << "tikzstyle" << "begin" << "end" << "input" << "include"
+             << "def" << "newcommand" << "renewcommand";
+    foreach (const QString &keyword, keywords) {
+        rule.pattern = QRegExp("\\\\" + keyword + "\\b");
+        rule.format = keywordFormat;
+        highlightingRules.append(rule);
+    }
 
-         classFormat.setFontWeight(QFont::Bold);
-         classFormat.setForeground(Qt::darkMagenta);
-         rule.pattern = QRegExp("\\bQ[A-Za-z]+\\b");
-         rule.format = classFormat;
-         highlightingRules.append(rule);
+    tikzCommandFormat.setForeground(QColor(0, 80, 170));
+    tikzCommandFormat.setFontWeight(QFont::Bold);
+    QStringList tikzCommands;
+    tikzCommands << "draw" << "path" << "node" << "coordinate" << "fill"
+                 << "filldraw" << "clip" << "shade" << "shadedraw"
+                 << "pattern" << "matrix" << "foreach" << "scope"
+                 << "grid" << "arc";
+    foreach (const QString &command, tikzCommands) {
+        rule.pattern = QRegExp("\\\\" + command + "\\b");
+        rule.format = tikzCommandFormat;
+        highlightingRules.append(rule);
+    }
 
-         singleLineCommentFormat.setForeground(Qt::red);
-         rule.pattern = QRegExp("//[^\n]*");
-         rule.format = singleLineCommentFormat;
-         highlightingRules.append(rule);
+    genericCommandFormat.setForeground(QColor(40, 105, 120));
+    rule.pattern = QRegExp("\\\\[A-Za-z@]+\\*?");
+    rule.format = genericCommandFormat;
+    highlightingRules.append(rule);
 
-         multiLineCommentFormat.setForeground(Qt::red);
+    environmentFormat.setForeground(QColor(140, 70, 0));
+    environmentFormat.setFontWeight(QFont::Bold);
+    rule.pattern = QRegExp("\\\\(begin|end)\\s*\\{[^}]+\\}");
+    rule.format = environmentFormat;
+    highlightingRules.append(rule);
 
-         quotationFormat.setForeground(Qt::darkGreen);
-         rule.pattern = QRegExp("\".*\"");
-         rule.format = quotationFormat;
-         highlightingRules.append(rule);
+    coordinateFormat.setForeground(QColor(170, 70, 0));
+    coordinateFormat.setFontWeight(QFont::Bold);
+    rule.pattern = QRegExp("\\([+-]?\\d+(?:\\.\\d+)?,\\s*[+-]?\\d+(?:\\.\\d+)?\\)");
+    rule.format = coordinateFormat;
+    highlightingRules.append(rule);
 
-         functionFormat.setFontItalic(true);
-         functionFormat.setForeground(Qt::blue);
-         rule.pattern = QRegExp("\\b[A-Za-z0-9_]+(?=\\()");
-         rule.format = functionFormat;
-         highlightingRules.append(rule);
+    numberFormat.setForeground(QColor(140, 0, 120));
+    rule.pattern = QRegExp("\\b[-+]?\\d+(\\.\\d+)?\\s*(cm|pt|mm|em|ex|in|deg)?\\b");
+    rule.format = numberFormat;
+    highlightingRules.append(rule);
 
-         commentStartExpression = QRegExp("/\\*");
-         commentEndExpression = QRegExp("\\*/");
+    optionFormat.setForeground(QColor(95, 95, 95));
+    rule.pattern = QRegExp("\\[[^\\]]*\\]");
+    rule.format = optionFormat;
+    highlightingRules.append(rule);
+
+    braceFormat.setForeground(QColor(70, 70, 70));
+    braceFormat.setFontWeight(QFont::Bold);
+    rule.pattern = QRegExp("[{}\\[\\]();]");
+    rule.format = braceFormat;
+    highlightingRules.append(rule);
+
+    quotationFormat.setForeground(Qt::darkGreen);
+    rule.pattern = QRegExp("\".*\"");
+    rule.format = quotationFormat;
+    highlightingRules.append(rule);
+
+    singleLineCommentFormat.setForeground(QColor(150, 150, 150));
+    singleLineCommentFormat.setFontItalic(true);
 }
 
 void TexHighlighter::highlightBlock(const QString &text)
@@ -65,23 +86,11 @@ void TexHighlighter::highlightBlock(const QString &text)
              index = expression.indexIn(text, index + length);
          }
      }
-     setCurrentBlockState(0);
 
-     int startIndex = 0;
-     if (previousBlockState() != 1)
-         startIndex = commentStartExpression.indexIn(text);
-
-     while (startIndex >= 0) {
-         int endIndex = commentEndExpression.indexIn(text, startIndex);
-         int commentLength;
-         if (endIndex == -1) {
-             setCurrentBlockState(1);
-             commentLength = text.length() - startIndex;
-         } else {
-             commentLength = endIndex - startIndex
-                             + commentEndExpression.matchedLength();
+     for (int i = 0; i < text.length(); ++i) {
+         if (text[i] == '%' && (i == 0 || text[i - 1] != '\\')) {
+             setFormat(i, text.length() - i, singleLineCommentFormat);
+             break;
          }
-         setFormat(startIndex, commentLength, multiLineCommentFormat);
-         startIndex = commentStartExpression.indexIn(text, startIndex + commentLength);
      }
  }
