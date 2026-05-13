@@ -32,4 +32,4 @@ fi
 cmake -S "${repo_root}/TikzEdtQt" -B "${build_dir}" -DCMAKE_BUILD_TYPE=Release
 cmake --build "${build_dir}" --parallel
 
-printf '\nBuilt: %s/TikzEdtQt\n' "${build_dir}"
+printf '\nBuilt: %s/TikzEqt\n' "${build_dir}"

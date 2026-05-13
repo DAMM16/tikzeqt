@@ -10,7 +10,7 @@ greaterThan(QT_MAJOR_VERSION, 4): QT += widgets
 
 qtHaveModule(opengl): QT += opengl
 
-TARGET = TikzEdtQt
+TARGET = TikzEqt
 TEMPLATE = app
 
 DEFINES += TIKZEDT_REPO_DIR=\\\"$$PWD/..\\\"

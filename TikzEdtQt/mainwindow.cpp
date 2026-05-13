@@ -2,6 +2,7 @@
 #include "ui_mainwindow.h"
 #include "texcompiler.h"
 #include "pdfimageprovider.h"
+#include "teglobals.h"
 #include <QAction>
 #include <QActionGroup>
 #include <QApplication>
@@ -21,10 +22,13 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
+#include <QPainter>
 #include <QPlainTextEdit>
 #include <QPixmap>
+#include <QProcess>
 #include <QPushButton>
 #include <QSpacerItem>
+#include <QTemporaryDir>
 #include <QTextStream>
 #include <QToolBar>
 #include <QToolButton>
@@ -91,6 +95,107 @@ bool isSnippetRow(QTreeWidgetItem *item)
 {
     return item && item->parent();
 }
+
+QString defaultTikzCode()
+{
+    return "\\begin{tikzpicture}\n"
+           "\\draw[thick] (-8.00,-8.00) rectangle (8.00,8.00);\n"
+           "\\end{tikzpicture}";
+}
+
+QIcon zoomIcon(bool zoomIn)
+{
+    QPixmap pixmap(18, 18);
+    pixmap.fill(Qt::transparent);
+
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing);
+    QPen pen(QColor(35, 35, 35), 1.8);
+    pen.setCapStyle(Qt::RoundCap);
+    painter.setPen(pen);
+    painter.drawEllipse(QRectF(2.5, 2.5, 9.5, 9.5));
+    painter.drawLine(QPointF(10.5, 10.5), QPointF(15.5, 15.5));
+    painter.drawLine(QPointF(5.0, 7.25), QPointF(9.5, 7.25));
+    if (zoomIn)
+        painter.drawLine(QPointF(7.25, 5.0), QPointF(7.25, 9.5));
+
+    return QIcon(pixmap);
+}
+
+QIcon zoomFitIcon()
+{
+    QPixmap pixmap(18, 18);
+    pixmap.fill(Qt::transparent);
+
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing);
+    QPen pen(QColor(35, 35, 35), 1.8);
+    pen.setCapStyle(Qt::RoundCap);
+    pen.setJoinStyle(Qt::RoundJoin);
+    painter.setPen(pen);
+    painter.drawRect(QRectF(3.5, 3.5, 11.0, 11.0));
+    painter.drawLine(QPointF(1.8, 6.0), QPointF(1.8, 1.8));
+    painter.drawLine(QPointF(1.8, 1.8), QPointF(6.0, 1.8));
+    painter.drawLine(QPointF(16.2, 6.0), QPointF(16.2, 1.8));
+    painter.drawLine(QPointF(16.2, 1.8), QPointF(12.0, 1.8));
+    painter.drawLine(QPointF(1.8, 12.0), QPointF(1.8, 16.2));
+    painter.drawLine(QPointF(1.8, 16.2), QPointF(6.0, 16.2));
+    painter.drawLine(QPointF(16.2, 12.0), QPointF(16.2, 16.2));
+    painter.drawLine(QPointF(16.2, 16.2), QPointF(12.0, 16.2));
+
+    return QIcon(pixmap);
+}
+
+QIcon textIcon(const QString &text)
+{
+    QPixmap pixmap(18, 18);
+    pixmap.fill(Qt::transparent);
+
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing);
+    QFont font = painter.font();
+    font.setBold(true);
+    font.setPixelSize(text.length() > 1 ? 10 : 15);
+    painter.setFont(font);
+    painter.setPen(QColor(35, 35, 35));
+    painter.drawText(pixmap.rect(), Qt::AlignCenter, text);
+
+    return QIcon(pixmap);
+}
+
+QAction *disabledToolbarAction(QObject *parent, const QIcon &icon, const QString &text, const QString &toolTip)
+{
+    QAction *action = new QAction(icon, text, parent);
+    action->setToolTip(toolTip);
+    action->setEnabled(false);
+    return action;
+}
+
+QString beamerOverlayTikzOptions()
+{
+    return "remember picture,overlay,shift={(current page.center)}";
+}
+
+QString codeAsBeamerOverlay(const QString &code)
+{
+    QString result = code;
+    int begin = result.indexOf("\\begin{tikzpicture}");
+    if (begin >= 0) {
+        int insertPos = begin + QString("\\begin{tikzpicture}").length();
+        if (result.mid(insertPos).trimmed().startsWith("[")) {
+            int optionsStart = result.indexOf('[', insertPos);
+            if (optionsStart >= 0)
+                result.insert(optionsStart + 1, beamerOverlayTikzOptions() + ",");
+        } else {
+            result.insert(insertPos, "[" + beamerOverlayTikzOptions() + "]");
+        }
+        return result;
+    }
+
+    return "\\begin{tikzpicture}[" + beamerOverlayTikzOptions() + "]\n"
+            + code
+            + "\n\\end{tikzpicture}";
+}
 }
 
 MainWindow::MainWindow(QWidget *parent) :
@@ -106,6 +211,8 @@ MainWindow::MainWindow(QWidget *parent) :
             pic, SLOT(onPdfImageReady(const QPixmap &)));
     QObject::connect(&PdfImageProvider::Instance, SIGNAL(pixmapReady(const QPixmap&)),
             this, SLOT(PreviewReady(const QPixmap &)));
+    QObject::connect(&PdfImageProvider::Instance, SIGNAL(pageChanged(int,int)),
+            this, SLOT(BeamerPageChanged(int,int)));
     QObject::connect(&TexCompiler::Instance, SIGNAL(processRunningChanged(bool)),
             this, SLOT(ProcessRunningChanged(bool)));
     QObject::connect(pic, SIGNAL(sourceCoordinateChanged(int,int,QString)),
@@ -126,10 +233,12 @@ MainWindow::MainWindow(QWidget *parent) :
     ui->imgView->setTransformationAnchor(QGraphicsView::AnchorUnderMouse);
     ui->imgView->viewport()->installEventFilter(this);
 
+    configureMainMenuAndToolBar();
     addEditorActions();
     addFindBar();
     addSnippetsPanel();
     addWysiwygToolBar();
+    addBeamerToolBar();
     addUbuntuEditingControls();
 
     QAction *escapeToolAction = new QAction(this);
@@ -143,6 +252,9 @@ MainWindow::MainWindow(QWidget *parent) :
     QObject::connect(&recompileTimer, SIGNAL(timeout()), this, SLOT(on_actionCompile_triggered()));
     QObject::connect(ui->txtCode, SIGNAL(textChanged()), this, SLOT(ScheduleRecompile()));
 
+    ui->txtCode->setPlainText(defaultTikzCode());
+    pic->setSourceCode(ui->txtCode->document()->toPlainText());
+
     ui->actionStop->setEnabled(false);
     updateWindowTitle();
     applyPreviewCursor();
@@ -151,6 +263,11 @@ MainWindow::MainWindow(QWidget *parent) :
 MainWindow::~MainWindow()
 {
     delete ui;
+}
+
+bool MainWindow::openFileFromPath(const QString &fileName)
+{
+    return loadFile(fileName);
 }
 
 void MainWindow::StatusMessage(QString text, bool isError)
@@ -187,6 +304,7 @@ void MainWindow::on_actionCompile_triggered()
 
     CompileJob job;
     job.code = code;
+    job.beamerMode = beamerModeCheck && beamerModeCheck->isChecked();
     TexCompiler::Instance.compile(job);
 }
 
@@ -198,7 +316,8 @@ void MainWindow::on_actionStop_triggered()
 void MainWindow::on_actionNew_triggered()
 {
     currentFile.clear();
-    ui->txtCode->clear();
+    ui->txtCode->setPlainText(defaultTikzCode());
+    pic->setSourceCode(ui->txtCode->document()->toPlainText());
     updateWindowTitle();
 }
 
@@ -241,6 +360,64 @@ void MainWindow::on_actionCopy_triggered()
 void MainWindow::on_actionPaste_triggered()
 {
     ui->txtCode->paste();
+}
+
+void MainWindow::NewInNewInstance()
+{
+    QProcess::startDetached(QCoreApplication::applicationFilePath(), QStringList());
+}
+
+void MainWindow::OpenInNewInstance()
+{
+    QString fileName = QFileDialog::getOpenFileName(this, "Open TikZ file in new instance", QString(),
+                                                    "TeX and TikZ files (*.tex *.tikz);;All files (*)");
+    if (!fileName.isEmpty())
+        QProcess::startDetached(QCoreApplication::applicationFilePath(), QStringList() << fileName);
+}
+
+void MainWindow::SavePdf()
+{
+    QString target = currentFile.isEmpty()
+            ? QString()
+            : QFileInfo(currentFile).absolutePath() + QDir::separator()
+              + QFileInfo(currentFile).completeBaseName() + ".pdf";
+
+    if (target.isEmpty())
+        target = QFileDialog::getSaveFileName(this, "Save PDF", QString(),
+                                              "PDF files (*.pdf);;All files (*)");
+    if (!target.isEmpty())
+        compilePdfToFile(target);
+}
+
+void MainWindow::SavePdfAs()
+{
+    QString initial = currentFile.isEmpty()
+            ? QString()
+            : QFileInfo(currentFile).absolutePath() + QDir::separator()
+              + QFileInfo(currentFile).completeBaseName() + ".pdf";
+    QString target = QFileDialog::getSaveFileName(this, "Save PDF As", initial,
+                                                  "PDF files (*.pdf);;All files (*)");
+    if (!target.isEmpty())
+        compilePdfToFile(target);
+}
+
+void MainWindow::ExportFile()
+{
+    QString target = QFileDialog::getSaveFileName(this, "Export",
+                                                  currentFile.isEmpty() ? QString() : QFileInfo(currentFile).completeBaseName(),
+                                                  "SVG files (*.svg);;HTML files (*.html *.htm);;PDF files (*.pdf);;All files (*)");
+    if (!target.isEmpty())
+        exportToFile(target);
+}
+
+void MainWindow::Undo()
+{
+    ui->txtCode->undo();
+}
+
+void MainWindow::Redo()
+{
+    ui->txtCode->redo();
 }
 
 void MainWindow::ProcessRunningChanged(bool running)
@@ -348,11 +525,29 @@ void MainWindow::GridStepChanged(double step)
     StatusMessage("Grid step set to " + QString::number(step) + " cm", false);
 }
 
+void MainWindow::ArcPolarGridChanged(bool enabled)
+{
+    pic->setArcPolarGridEnabled(enabled);
+    StatusMessage(enabled ? "Arc polar grid enabled." : "Arc polar grid disabled.", false);
+}
+
+void MainWindow::ArcPolarAngleChanged(double angle)
+{
+    pic->setArcPolarAngleStep(angle);
+    StatusMessage("Arc polar angle step set to " + QString::number(angle, 'f', 0) + " degrees", false);
+}
+
 void MainWindow::RenderResolutionChanged(double dpi)
 {
     pic->setRenderResolution(dpi);
     PdfImageProvider::Instance.setResolution(dpi);
     StatusMessage("Preview resolution set to " + QString::number(dpi, 'f', 0) + " DPI", false);
+}
+
+void MainWindow::OverlayEnabledChanged(bool enabled)
+{
+    pic->setVerticesVisible(enabled);
+    StatusMessage(enabled ? "Overlay vertices shown." : "Overlay vertices hidden.", false);
 }
 
 void MainWindow::ZoomIn()
@@ -445,6 +640,37 @@ void MainWindow::ExitActiveTool()
     if (currentWysiwygTool != TOOL_MOVE)
         pic->completeActiveToolForExit();
     ActivateDefaultTool();
+}
+
+void MainWindow::BeamerModeChanged(bool enabled)
+{
+    pic->setBeamerMode(enabled);
+    updateBeamerPageControls();
+    StatusMessage(enabled ? "Beamer mode enabled." : "Beamer mode disabled.", false);
+    scheduleRecompile();
+}
+
+void MainWindow::BeamerPageChanged(int currentPage, int pageCount)
+{
+    if (currentPage > 0)
+        pic->setBeamerPage(currentPage);
+    updateBeamerPageControls(currentPage, pageCount);
+}
+
+void MainWindow::ShowAllBeamerNodesChanged(bool enabled)
+{
+    pic->setShowAllBeamerNodes(enabled);
+    StatusMessage(enabled ? "Showing all Beamer nodes." : "Showing nodes for current Beamer page.", false);
+}
+
+void MainWindow::ShowPreviousBeamerPage()
+{
+    PdfImageProvider::Instance.showPreviousPage();
+}
+
+void MainWindow::ShowNextBeamerPage()
+{
+    PdfImageProvider::Instance.showNextPage();
 }
 
 void MainWindow::ShowFindBar()
@@ -608,11 +834,179 @@ bool MainWindow::saveCurrentFile()
     return !fileName.isEmpty() && saveFile(fileName);
 }
 
+QString MainWindow::exportTexDocument(bool tex4ht) const
+{
+    QString code = ui->txtCode->document()->toPlainText();
+    if (beamerModeCheck && beamerModeCheck->isChecked() && !tex4ht)
+        return beamerTexDocument(code);
+
+    if (!code.contains("\\documentclass") && !code.contains("\\begin{document}")) {
+        code = TEGlobals::Instance.getTexPreamble()
+                + "\n\\begin{document}\n"
+                + code
+                + "\n\\end{document}\n";
+    }
+
+    if (!tex4ht)
+        return code;
+
+    QStringList lines = code.split('\n');
+    bool insertedDriver = false;
+    for (QString &line : lines) {
+        QString trimmed = line.trimmed();
+        if ((trimmed.startsWith("\\usepackage") && trimmed.contains("preview"))
+                || trimmed.startsWith("\\PreviewEnvironment"))
+            line = "% " + line;
+        if (!insertedDriver && trimmed.startsWith("\\documentclass")) {
+            line += "\n\\def\\pgfsysdriver{pgfsys-tex4ht.def}";
+            insertedDriver = true;
+        }
+    }
+
+    return lines.join("\n");
+}
+
+QString MainWindow::beamerTexDocument(const QString &code) const
+{
+    if (code.contains("\\documentclass") || code.contains("\\begin{document}"))
+        return code;
+
+    QStringList preambleLines = TEGlobals::Instance.getTexPreamble().split('\n');
+    QStringList beamerPreamble;
+    for (const QString &line : preambleLines) {
+        QString trimmed = line.trimmed();
+        if (trimmed.startsWith("\\documentclass")
+                || (trimmed.startsWith("\\usepackage") && trimmed.contains("geometry"))
+                || (trimmed.startsWith("\\usepackage") && trimmed.contains("preview"))
+                || trimmed.startsWith("\\PreviewEnvironment"))
+            continue;
+        beamerPreamble << line;
+    }
+
+    QString body = code;
+    if (!body.contains("\\begin{frame}")) {
+        body = "\\begin{frame}[plain]\n"
+               + codeAsBeamerOverlay(body)
+               + "\n"
+               "\\end{frame}";
+    }
+
+    return "\\documentclass{beamer}\n"
+            + beamerPreamble.join("\n")
+            + "\n\\begin{document}\n"
+            + body
+            + "\n"
+            + "\\end{document}\n";
+}
+
+bool MainWindow::compilePdfToFile(const QString &fileName)
+{
+    QTemporaryDir dir;
+    if (!dir.isValid()) {
+        StatusMessage("Could not create temporary export directory.", true);
+        return false;
+    }
+
+    QString texPath = dir.filePath("export.tex");
+    QFile texFile(texPath);
+    if (!texFile.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+        StatusMessage("Could not write temporary export file.", true);
+        return false;
+    }
+
+    QTextStream stream(&texFile);
+    stream << exportTexDocument(false);
+    texFile.close();
+
+    QProcess process;
+    process.setWorkingDirectory(dir.path());
+    process.start(TEGlobals::Instance.getPdfLatexPath(),
+                  QStringList() << "-interaction=nonstopmode" << "-halt-on-error" << texPath);
+    if (!process.waitForStarted() || !process.waitForFinished(60000) || process.exitCode() != 0) {
+        QString output = QString::fromLocal8Bit(process.readAllStandardOutput())
+                + QString::fromLocal8Bit(process.readAllStandardError());
+        ui->txtTexOutput->document()->setPlainText(output);
+        StatusMessage("PDF export failed. Check TeX output.", true);
+        return false;
+    }
+
+    QString generated = dir.filePath("export.pdf");
+    QFile::remove(fileName);
+    if (!QFile::copy(generated, fileName)) {
+        StatusMessage("Could not write PDF export: " + fileName, true);
+        return false;
+    }
+
+    StatusMessage("PDF exported: " + fileName, false);
+    return true;
+}
+
+bool MainWindow::compileTex4htToFile(const QString &fileName)
+{
+    QTemporaryDir dir;
+    if (!dir.isValid()) {
+        StatusMessage("Could not create temporary export directory.", true);
+        return false;
+    }
+
+    QString texPath = dir.filePath("export.tex");
+    QFile texFile(texPath);
+    if (!texFile.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+        StatusMessage("Could not write temporary export file.", true);
+        return false;
+    }
+
+    QTextStream stream(&texFile);
+    stream << exportTexDocument(true);
+    texFile.close();
+
+    QProcess process;
+    process.setWorkingDirectory(dir.path());
+    process.start("htlatex", QStringList() << "export.tex");
+    if (!process.waitForStarted() || !process.waitForFinished(90000) || process.exitCode() != 0) {
+        QString output = QString::fromLocal8Bit(process.readAllStandardOutput())
+                + QString::fromLocal8Bit(process.readAllStandardError());
+        ui->txtTexOutput->document()->setPlainText(output);
+        StatusMessage("Export failed. Check TeX output. htlatex may be missing.", true);
+        return false;
+    }
+
+    QString suffix = QFileInfo(fileName).suffix().toLower();
+    QString generated = suffix == "svg" ? dir.filePath("export.svg") : dir.filePath("export.html");
+    if (!QFileInfo::exists(generated) && suffix == "svg") {
+        QDir exportDir(dir.path());
+        QStringList svgFiles = exportDir.entryList(QStringList() << "*.svg", QDir::Files);
+        if (!svgFiles.isEmpty())
+            generated = exportDir.filePath(svgFiles.first());
+    }
+
+    QFile::remove(fileName);
+    if (!QFile::copy(generated, fileName)) {
+        StatusMessage("Could not write export: " + fileName, true);
+        return false;
+    }
+
+    StatusMessage("Exported: " + fileName, false);
+    return true;
+}
+
+bool MainWindow::exportToFile(const QString &fileName)
+{
+    QString suffix = QFileInfo(fileName).suffix().toLower();
+    if (suffix == "pdf")
+        return compilePdfToFile(fileName);
+    if (suffix == "svg" || suffix == "html" || suffix == "htm")
+        return compileTex4htToFile(fileName);
+
+    QMessageBox::warning(this, "Export", "Unsupported export type. Use PDF, SVG, HTML, or HTM.");
+    return false;
+}
+
 void MainWindow::updateWindowTitle()
 {
     QString title = currentFile.isEmpty()
-            ? "TikzEdtQt"
-            : QFileInfo(currentFile).fileName() + " - TikzEdtQt";
+            ? "TikzEqt"
+            : QFileInfo(currentFile).fileName() + " - TikzEqt";
     setWindowTitle(title);
 }
 
@@ -625,19 +1019,230 @@ void MainWindow::selectSourceRange(int start, int length)
     ui->txtCode->setFocus();
 }
 
+void MainWindow::configureMainMenuAndToolBar()
+{
+    QAction *newInNew = new QAction(QIcon(":/icons/images/16x16/actions/window-new.png"), "New in New Instance", this);
+    newInNew->setToolTip("New in new instance");
+    QObject::connect(newInNew, SIGNAL(triggered()), this, SLOT(NewInNewInstance()));
+
+    QAction *openInNew = new QAction(QIcon(":/icons/images/16x16/actions/tab-new.png"), "Open in New Instance...", this);
+    openInNew->setToolTip("Open in new instance");
+    QObject::connect(openInNew, SIGNAL(triggered()), this, SLOT(OpenInNewInstance()));
+
+    QAction *savePdf = new QAction(QIcon(":/icons/images/16x16/actions/document-print.png"), "Save PDF", this);
+    savePdf->setToolTip("Save PDF");
+    QObject::connect(savePdf, SIGNAL(triggered()), this, SLOT(SavePdf()));
+
+    QAction *savePdfAs = new QAction(QIcon(":/icons/images/16x16/actions/document-print-preview.png"), "Save PDF As...", this);
+    QObject::connect(savePdfAs, SIGNAL(triggered()), this, SLOT(SavePdfAs()));
+
+    QAction *exportAction = new QAction(QIcon(":/icons/images/16x16/actions/document-properties.png"), "Export...", this);
+    QObject::connect(exportAction, SIGNAL(triggered()), this, SLOT(ExportFile()));
+
+    QAction *undoAction = new QAction(QIcon(":/icons/images/16x16/actions/edit-undo.png"), "Undo", this);
+    undoAction->setShortcut(QKeySequence::Undo);
+    undoAction->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+    QObject::connect(undoAction, SIGNAL(triggered()), this, SLOT(Undo()));
+
+    QAction *redoAction = new QAction(QIcon(":/icons/images/16x16/actions/edit-redo.png"), "Redo", this);
+    redoAction->setShortcut(QKeySequence::Redo);
+    redoAction->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+    QObject::connect(redoAction, SIGNAL(triggered()), this, SLOT(Redo()));
+
+    QAction *showPdfAction = disabledToolbarAction(this,
+                                                   QIcon(":/icons/images/16x16/actions/document-print-preview.png"),
+                                                   "Show PDF in external viewer",
+                                                   "Show PDF in external viewer. Not implemented in TikzEqt yet.");
+    QAction *replaceAction = disabledToolbarAction(this,
+                                                   QIcon(":/icons/images/16x16/actions/edit-find-replace.png"),
+                                                   "Replace",
+                                                   "Replace. Not implemented in TikzEqt yet.");
+    QAction *figureCopyAction = disabledToolbarAction(this,
+                                                      textIcon("fig"),
+                                                      "Copy all with Figure environment",
+                                                      "Copy all with Figure environment. Not implemented in TikzEqt yet.");
+    QAction *snippetManagerAction = disabledToolbarAction(this,
+                                                          textIcon("Sn"),
+                                                          "Snippet Manager",
+                                                          "Snippet Manager. Not implemented in TikzEqt yet.");
+    QAction *settingsAction = disabledToolbarAction(this,
+                                                    textIcon("*"),
+                                                    "Settings",
+                                                    "Settings. Not implemented in TikzEqt yet.");
+    QAction *colorDefinitionAction = disabledToolbarAction(this,
+                                                           textIcon("C"),
+                                                           "Create color definition",
+                                                           "Create color definition. Not implemented in TikzEqt yet.");
+    QAction *uniqueNamesAction = disabledToolbarAction(this,
+                                                       textIcon("v1"),
+                                                       "Unique-ify node names",
+                                                       "Unique-ify node names. Not implemented in TikzEqt yet.");
+
+    ui->mainToolBar->clear();
+    ui->mainToolBar->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    ui->mainToolBar->addAction(ui->actionNew);
+    ui->mainToolBar->addAction(newInNew);
+    ui->mainToolBar->addAction(ui->actionOpen);
+    ui->mainToolBar->addAction(openInNew);
+    ui->mainToolBar->addAction(ui->actionSave);
+    ui->mainToolBar->addAction(ui->actionSave_As);
+    ui->mainToolBar->addAction(savePdf);
+    ui->mainToolBar->addAction(savePdfAs);
+    ui->mainToolBar->addAction(exportAction);
+    ui->mainToolBar->addSeparator();
+    ui->mainToolBar->addAction(ui->actionPaste);
+    ui->mainToolBar->addAction(ui->actionCopy);
+    ui->mainToolBar->addAction(ui->actionCut);
+    ui->mainToolBar->addAction(undoAction);
+    ui->mainToolBar->addAction(redoAction);
+    ui->mainToolBar->addAction(figureCopyAction);
+    ui->mainToolBar->addSeparator();
+    ui->mainToolBar->addAction(ui->actionCompile);
+    ui->mainToolBar->addAction(ui->actionStop);
+    ui->mainToolBar->addAction(ui->action_Re_Compile_Headers);
+    ui->mainToolBar->addAction(showPdfAction);
+    ui->mainToolBar->addSeparator();
+    ui->mainToolBar->addAction(replaceAction);
+    ui->mainToolBar->addAction(snippetManagerAction);
+    ui->mainToolBar->addAction(settingsAction);
+    ui->mainToolBar->addSeparator();
+    ui->mainToolBar->addAction(colorDefinitionAction);
+    ui->mainToolBar->addAction(uniqueNamesAction);
+
+    ui->menu_File->clear();
+    ui->menu_File->addAction(ui->actionNew);
+    ui->menu_File->addAction(newInNew);
+    ui->menu_File->addAction(ui->actionOpen);
+    ui->menu_File->addAction(openInNew);
+    ui->menu_File->addSeparator();
+    ui->menu_File->addAction(ui->actionSave);
+    ui->menu_File->addAction(ui->actionSave_As);
+    ui->menu_File->addAction(savePdf);
+    ui->menu_File->addAction(savePdfAs);
+    ui->menu_File->addAction(exportAction);
+    ui->menu_File->addSeparator();
+    ui->menu_File->addAction(ui->actionQuit);
+
+    QAction *commentMenuAction = new QAction(textIcon("%"), "Comment", this);
+    QObject::connect(commentMenuAction, SIGNAL(triggered()), ui->txtCode, SLOT(toggleCommentSelection()));
+    QAction *uncommentMenuAction = new QAction(textIcon("%-"), "Uncomment", this);
+    uncommentMenuAction->setToolTip("Uncomment selected lines");
+    QObject::connect(uncommentMenuAction, SIGNAL(triggered()), ui->txtCode, SLOT(toggleCommentSelection()));
+    QAction *findMenuAction = new QAction(QIcon(":/icons/images/16x16/actions/edit-find.png"), "Find...", this);
+    QObject::connect(findMenuAction, SIGNAL(triggered()), this, SLOT(ShowFindBar()));
+    QAction *findNextMenuAction = new QAction("Find Next", this);
+    QObject::connect(findNextMenuAction, SIGNAL(triggered()), this, SLOT(FindNext()));
+    QAction *findPreviousMenuAction = new QAction("Find Previous", this);
+    QObject::connect(findPreviousMenuAction, SIGNAL(triggered()), this, SLOT(FindPrevious()));
+
+    ui->menu_Edit->clear();
+    ui->menu_Edit->addAction(undoAction);
+    ui->menu_Edit->addAction(redoAction);
+    ui->menu_Edit->addSeparator();
+    ui->menu_Edit->addAction(ui->actionCopy);
+    ui->menu_Edit->addAction(ui->actionPaste);
+    ui->menu_Edit->addAction(ui->actionCut);
+    ui->menu_Edit->addAction(figureCopyAction);
+    ui->menu_Edit->addSeparator();
+    ui->menu_Edit->addAction(findMenuAction);
+    ui->menu_Edit->addAction(replaceAction);
+    ui->menu_Edit->addAction(findNextMenuAction);
+    ui->menu_Edit->addAction(findPreviousMenuAction);
+    ui->menu_Edit->addSeparator();
+    ui->menu_Edit->addAction(commentMenuAction);
+    ui->menu_Edit->addAction(uncommentMenuAction);
+
+    QMenu *viewMenu = findChild<QMenu*>("menu_View");
+    if (!viewMenu) {
+        viewMenu = new QMenu("&View", this);
+        viewMenu->setObjectName("menu_View");
+        ui->menuBar->insertMenu(ui->menuCompile->menuAction(), viewMenu);
+    }
+    viewMenu->clear();
+    viewMenu->addAction(showPdfAction);
+    viewMenu->addSeparator();
+    viewMenu->addAction(disabledToolbarAction(this, textIcon("W"), "WYSIWYG Mode", "WYSIWYG Mode. Not implemented in TikzEqt yet."));
+    viewMenu->addAction(disabledToolbarAction(this, textIcon("P"), "Preview Mode", "Preview Mode. Not implemented in TikzEqt yet."));
+    viewMenu->addAction(disabledToolbarAction(this, textIcon("Pr"), "Production Mode", "Production Mode. Not implemented in TikzEqt yet."));
+    viewMenu->addSeparator();
+    QMenu *toolbarsMenu = viewMenu->addMenu("Toolbars");
+    toolbarsMenu->addAction(disabledToolbarAction(this, textIcon("M"), "Main", "Toolbar visibility is not implemented in TikzEqt yet."));
+    toolbarsMenu->addAction(disabledToolbarAction(this, textIcon("Z"), "Zoom", "Toolbar visibility is not implemented in TikzEqt yet."));
+    toolbarsMenu->addAction(disabledToolbarAction(this, textIcon("T"), "WYSIWYG Tools", "Toolbar visibility is not implemented in TikzEqt yet."));
+    toolbarsMenu->addAction(disabledToolbarAction(this, textIcon("O"), "Other Tools", "Toolbar visibility is not implemented in TikzEqt yet."));
+    toolbarsMenu->addAction(disabledToolbarAction(this, textIcon("Mo"), "Mode", "Toolbar visibility is not implemented in TikzEqt yet."));
+    toolbarsMenu->addAction(disabledToolbarAction(this, textIcon("G"), "Grid", "Toolbar visibility is not implemented in TikzEqt yet."));
+
+    QAction *abortSnippetAction = disabledToolbarAction(this, textIcon("S!"), "Abort current snippet compilation", "Abort current snippet compilation. Not implemented in TikzEqt yet.");
+    QAction *autoCompileAction = disabledToolbarAction(this, textIcon("A"), "Auto compilation on text change", "Auto compilation toggle is not implemented in TikzEqt yet.");
+    autoCompileAction->setCheckable(true);
+    autoCompileAction->setChecked(true);
+    QAction *compileThumbnailsAction = disabledToolbarAction(this, textIcon("Img"), "Compile snippet thumbnails...", "Compile snippet thumbnails. Not implemented in TikzEqt yet.");
+    ui->menuCompile->setTitle("&Compilation");
+    ui->menuCompile->clear();
+    ui->menuCompile->addAction(ui->actionCompile);
+    ui->menuCompile->addAction(ui->actionStop);
+    ui->menuCompile->addAction(abortSnippetAction);
+    ui->menuCompile->addAction(autoCompileAction);
+    ui->menuCompile->addSeparator();
+    ui->menuCompile->addAction(ui->action_Re_Compile_Headers);
+    ui->menuCompile->addAction(compileThumbnailsAction);
+
+    QMenu *settingsMenu = findChild<QMenu*>("menu_Settings");
+    if (!settingsMenu) {
+        settingsMenu = new QMenu("&Settings", this);
+        settingsMenu->setObjectName("menu_Settings");
+        ui->menuBar->insertMenu(ui->menu->menuAction(), settingsMenu);
+    }
+    settingsMenu->clear();
+    settingsMenu->addAction(snippetManagerAction);
+    settingsMenu->addAction(settingsAction);
+    settingsMenu->addSeparator();
+    settingsMenu->addAction(disabledToolbarAction(this, textIcon("pkg"), "Try to install missing Latex packages", "Try to install missing Latex packages. Not implemented in TikzEqt yet."));
+
+    ui->menu->clear();
+    QAction *helpAction = disabledToolbarAction(this, QIcon(":/icons/images/16x16/actions/system-search.png"), "Help...", "Help is not implemented in TikzEqt yet.");
+    QAction *manualAction = disabledToolbarAction(this, QIcon(":/icons/images/16x16/actions/document-open.png"), "Open PGF manual...", "Open PGF manual is not implemented in TikzEqt yet.");
+    QAction *quickTourAction = disabledToolbarAction(this, textIcon("?"), "Quick Tour...", "Quick Tour is not implemented in TikzEqt yet.");
+    QAction *tipsAction = disabledToolbarAction(this, textIcon("Tip"), "Show Tips&&Tricks", "Tips and tricks are not implemented in TikzEqt yet.");
+    QAction *updatesAction = disabledToolbarAction(this, QIcon(":/icons/images/16x16/actions/view-refresh.png"), "Check for updates...", "Check for updates is not implemented in TikzEqt yet.");
+    QAction *aboutAction = disabledToolbarAction(this, textIcon("i"), "About...", "About is not implemented in TikzEqt yet.");
+    ui->menu->addAction(helpAction);
+    ui->menu->addAction(manualAction);
+    ui->menu->addAction(quickTourAction);
+    ui->menu->addAction(tipsAction);
+    ui->menu->addAction(updatesAction);
+    ui->menu->addAction(aboutAction);
+}
+
 void MainWindow::addUbuntuEditingControls()
 {
-    QPushButton *zoomInButton = new QPushButton("Zoom +", this);
+    QPushButton *zoomInButton = new QPushButton(this);
+    zoomInButton->setIcon(zoomIcon(true));
+    zoomInButton->setToolTip("Zoom in");
+    zoomInButton->setAccessibleName("Zoom in");
     ui->previewControlsLayout->addWidget(zoomInButton);
     QObject::connect(zoomInButton, SIGNAL(clicked()), this, SLOT(ZoomIn()));
 
-    QPushButton *zoomOutButton = new QPushButton("Zoom -", this);
+    QPushButton *zoomOutButton = new QPushButton(this);
+    zoomOutButton->setIcon(zoomIcon(false));
+    zoomOutButton->setToolTip("Zoom out");
+    zoomOutButton->setAccessibleName("Zoom out");
     ui->previewControlsLayout->addWidget(zoomOutButton);
     QObject::connect(zoomOutButton, SIGNAL(clicked()), this, SLOT(ZoomOut()));
 
-    QPushButton *zoomFitButton = new QPushButton("Fit", this);
+    QPushButton *zoomFitButton = new QPushButton(this);
+    zoomFitButton->setIcon(zoomFitIcon());
+    zoomFitButton->setToolTip("Fit preview");
+    zoomFitButton->setAccessibleName("Fit preview");
     ui->previewControlsLayout->addWidget(zoomFitButton);
     QObject::connect(zoomFitButton, SIGNAL(clicked()), this, SLOT(ZoomFit()));
+
+    QCheckBox *overlayCheck = new QCheckBox("Overlay", this);
+    overlayCheck->setChecked(true);
+    overlayCheck->setToolTip("Show or hide drawing vertices");
+    ui->previewControlsLayout->addWidget(overlayCheck);
+    QObject::connect(overlayCheck, SIGNAL(toggled(bool)), this, SLOT(OverlayEnabledChanged(bool)));
 
     QCheckBox *gridCheck = new QCheckBox("Grid", this);
     gridCheck->setChecked(true);
@@ -656,6 +1261,23 @@ void MainWindow::addUbuntuEditingControls()
     ui->previewControlsLayout->addWidget(gridStep);
     QObject::connect(gridStep, SIGNAL(valueChanged(double)), this, SLOT(GridStepChanged(double)));
 
+    QCheckBox *arcPolarCheck = new QCheckBox("Polar arc", this);
+    arcPolarCheck->setToolTip("Use a polar grid while drawing arcs");
+    ui->previewControlsLayout->addWidget(arcPolarCheck);
+    QObject::connect(arcPolarCheck, SIGNAL(toggled(bool)), this, SLOT(ArcPolarGridChanged(bool)));
+
+    QLabel *angleLabel = new QLabel("Angle", this);
+    ui->previewControlsLayout->addWidget(angleLabel);
+
+    QDoubleSpinBox *arcAngle = new QDoubleSpinBox(this);
+    arcAngle->setDecimals(0);
+    arcAngle->setRange(1, 180);
+    arcAngle->setSingleStep(5);
+    arcAngle->setSuffix(" deg");
+    arcAngle->setValue(15);
+    ui->previewControlsLayout->addWidget(arcAngle);
+    QObject::connect(arcAngle, SIGNAL(valueChanged(double)), this, SLOT(ArcPolarAngleChanged(double)));
+
     QLabel *dpiLabel = new QLabel("DPI", this);
     ui->previewControlsLayout->addWidget(dpiLabel);
 
@@ -668,6 +1290,51 @@ void MainWindow::addUbuntuEditingControls()
     QObject::connect(dpiSpin, SIGNAL(valueChanged(double)), this, SLOT(RenderResolutionChanged(double)));
 
     ui->previewControlsLayout->addStretch();
+}
+
+void MainWindow::addBeamerToolBar()
+{
+    QToolBar *toolBar = addToolBar("Beamer");
+    toolBar->setObjectName("tlbBeamerQt");
+    toolBar->setMovable(true);
+    toolBar->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    toolBar->setIconSize(QSize(16, 16));
+
+    beamerModeCheck = new QCheckBox("Beamer mode", this);
+    beamerModeCheck->setToolTip("Compile the TikZ source inside a single Beamer frame and preview overlay pages");
+    toolBar->addWidget(beamerModeCheck);
+    QObject::connect(beamerModeCheck, SIGNAL(toggled(bool)), this, SLOT(BeamerModeChanged(bool)));
+
+    beamerAllNodesCheck = new QCheckBox("All nodes", this);
+    beamerAllNodesCheck->setToolTip("Show all editable nodes in Beamer mode, ignoring overlay timing");
+    toolBar->addWidget(beamerAllNodesCheck);
+    QObject::connect(beamerAllNodesCheck, SIGNAL(toggled(bool)), this, SLOT(ShowAllBeamerNodesChanged(bool)));
+
+    toolBar->addSeparator();
+
+    beamerPreviousButton = new QPushButton(this);
+    beamerPreviousButton->setIcon(QIcon(":/icons/images/16x16/actions/go-previous.png"));
+    beamerPreviousButton->setToolTip("Previous Beamer page");
+    beamerPreviousButton->setAccessibleName("Previous Beamer page");
+    toolBar->addWidget(beamerPreviousButton);
+    QObject::connect(beamerPreviousButton, SIGNAL(clicked()), this, SLOT(ShowPreviousBeamerPage()));
+
+    toolBar->addWidget(new QLabel("Page:", this));
+
+    beamerPageLabel = new QLabel("0/0", this);
+    beamerPageLabel->setMinimumWidth(44);
+    beamerPageLabel->setAlignment(Qt::AlignCenter);
+    beamerPageLabel->setToolTip("Current Beamer page / total pages");
+    toolBar->addWidget(beamerPageLabel);
+
+    beamerNextButton = new QPushButton(this);
+    beamerNextButton->setIcon(QIcon(":/icons/images/16x16/actions/go-next.png"));
+    beamerNextButton->setToolTip("Next Beamer page");
+    beamerNextButton->setAccessibleName("Next Beamer page");
+    toolBar->addWidget(beamerNextButton);
+    QObject::connect(beamerNextButton, SIGNAL(clicked()), this, SLOT(ShowNextBeamerPage()));
+
+    updateBeamerPageControls();
 }
 
 void MainWindow::addWysiwygToolBar()
@@ -698,12 +1365,10 @@ void MainWindow::addWysiwygToolBar()
                    "Rectangle tool. Creates a rectangle. Ctrl constrains to square in the original tool.");
     addWysiwygTool(toolBar, toolGroup, QIcon(":/wysiwyg/images/wysiwyg/Ellipse.png"), "Ellipse", TOOL_ELLIPSE,
                    "Ellipse tool. Creates an ellipse. Ctrl constrains to circle in the original tool.");
-    QAction *arcAction = addWysiwygTool(toolBar, toolGroup, QIcon(":/wysiwyg/images/wysiwyg/arc.png"), "Arc/Pie", TOOL_ARC,
-                                        "Arc/Pie tool. Not implemented in tikzeqt yet.");
-    arcAction->setEnabled(false);
-    QAction *arcEditAction = addWysiwygTool(toolBar, toolGroup, QIcon(":/wysiwyg/images/wysiwyg/arcedit.png"), "Arc Edit", TOOL_ARC_EDIT,
-                                            "Arc/Pie editing tool. Not implemented in tikzeqt yet.");
-    arcEditAction->setEnabled(false);
+    addWysiwygTool(toolBar, toolGroup, QIcon(":/wysiwyg/images/wysiwyg/arc.png"), "Arc/Pie", TOOL_ARC,
+                   "Arc/Pie tool. Click center, start, and end point. Hold Ctrl on the end point to close as pie.");
+    addWysiwygTool(toolBar, toolGroup, QIcon(":/wysiwyg/images/wysiwyg/arcedit.png"), "Arc Edit", TOOL_ARC_EDIT,
+                   "Arc/Pie editing tool. Drag arc points to update radius and angle.");
     addWysiwygTool(toolBar, toolGroup, QIcon(":/wysiwyg/images/wysiwyg/grid.png"), "Grid Tool", TOOL_GRID,
                    "Grid tool. Draws a TikZ grid command.");
 
@@ -763,10 +1428,10 @@ void MainWindow::addEditorActions()
 {
     ui->mainToolBar->addSeparator();
 
-    QAction *commentAction = ui->mainToolBar->addAction("%");
-    commentAction->setText("Comment");
+    QAction *commentAction = new QAction(textIcon("%"), "Comment", this);
     commentAction->setToolTip("Comment or uncomment selected lines");
     commentAction->setShortcut(QKeySequence("Ctrl+/"));
+    ui->mainToolBar->addAction(commentAction);
     addAction(commentAction);
     QObject::connect(commentAction, SIGNAL(triggered()), ui->txtCode, SLOT(toggleCommentSelection()));
 
@@ -1038,13 +1703,13 @@ void MainWindow::addSnippet(const QString &category,
     rowLayout->setSpacing(5);
 
     QLabel *thumb = new QLabel(row);
-    thumb->setFixedSize(48, 42);
+    thumb->setFixedSize(64, 56);
     thumb->setAlignment(Qt::AlignCenter);
     QString thumbnail = snippetThumbnailPath(id.trimmed());
     if (!thumbnail.isEmpty()) {
         QPixmap pixmap(thumbnail);
         if (!pixmap.isNull())
-            thumb->setPixmap(pixmap.scaled(46, 40, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            thumb->setPixmap(pixmap.scaled(62, 54, Qt::KeepAspectRatio, Qt::SmoothTransformation));
     }
     rowLayout->addWidget(thumb);
 
@@ -1186,6 +1851,8 @@ Qt::CursorShape MainWindow::previewCursorShape() const
             || currentWysiwygTool == TOOL_PATH
             || currentWysiwygTool == TOOL_RECTANGLE
             || currentWysiwygTool == TOOL_ELLIPSE
+            || currentWysiwygTool == TOOL_ARC
+            || currentWysiwygTool == TOOL_ARC_EDIT
             || currentWysiwygTool == TOOL_GRID)
         return Qt::CrossCursor;
     return Qt::ArrowCursor;
@@ -1201,4 +1868,24 @@ void MainWindow::applyPreviewCursor()
 void MainWindow::scheduleRecompile()
 {
     recompileTimer.start();
+}
+
+void MainWindow::updateBeamerPageControls(int currentPage, int pageCount)
+{
+    if (currentPage < 0)
+        currentPage = PdfImageProvider::Instance.pageCount() > 0
+                ? PdfImageProvider::Instance.currentPage() + 1
+                : 0;
+    if (pageCount < 0)
+        pageCount = PdfImageProvider::Instance.pageCount();
+
+    bool enabled = beamerModeCheck && beamerModeCheck->isChecked() && pageCount > 0;
+    if (beamerAllNodesCheck)
+        beamerAllNodesCheck->setEnabled(beamerModeCheck && beamerModeCheck->isChecked());
+    if (beamerPageLabel)
+        beamerPageLabel->setText(QString::number(currentPage) + "/" + QString::number(pageCount));
+    if (beamerPreviousButton)
+        beamerPreviousButton->setEnabled(enabled && currentPage > 1);
+    if (beamerNextButton)
+        beamerNextButton->setEnabled(enabled && currentPage < pageCount);
 }

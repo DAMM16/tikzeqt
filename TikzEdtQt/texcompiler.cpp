@@ -1,6 +1,34 @@
 #include "texcompiler.h"
 #include "teglobals.h"
 
+namespace {
+QString beamerOverlayTikzOptions()
+{
+    return "remember picture,overlay,shift={(current page.center)}";
+}
+
+QString codeAsBeamerOverlay(const QString &code)
+{
+    QString result = code;
+    int begin = result.indexOf("\\begin{tikzpicture}");
+    if (begin >= 0) {
+        int insertPos = begin + QString("\\begin{tikzpicture}").length();
+        if (result.mid(insertPos).trimmed().startsWith("[")) {
+            int optionsStart = result.indexOf('[', insertPos);
+            if (optionsStart >= 0)
+                result.insert(optionsStart + 1, beamerOverlayTikzOptions() + ",");
+        } else {
+            result.insert(insertPos, "[" + beamerOverlayTikzOptions() + "]");
+        }
+        return result;
+    }
+
+    return "\\begin{tikzpicture}[" + beamerOverlayTikzOptions() + "]\n"
+            + code
+            + "\n\\end{tikzpicture}";
+}
+}
+
 TexCompiler::TexCompiler(QObject *parent) :
     QObject(parent)
 {
@@ -81,10 +109,39 @@ void TexCompiler::stop()
     emit processRunningChanged(false);
 }
 
-QString TexCompiler::buildTexDocument(const QString &code) const
+QString TexCompiler::buildTexDocument(const QString &code, bool beamerMode) const
 {
     if (code.contains("\\documentclass") || code.contains("\\begin{document}"))
         return code;
+
+    if (beamerMode) {
+        QStringList preambleLines = TEGlobals::Instance.getTexPreamble().split('\n');
+        QStringList beamerPreamble;
+        for (const QString &line : preambleLines) {
+            QString trimmed = line.trimmed();
+            if (trimmed.startsWith("\\documentclass")
+                    || (trimmed.startsWith("\\usepackage") && trimmed.contains("geometry"))
+                    || (trimmed.startsWith("\\usepackage") && trimmed.contains("preview"))
+                    || trimmed.startsWith("\\PreviewEnvironment"))
+                continue;
+            beamerPreamble << line;
+        }
+
+        QString body = code;
+        if (!body.contains("\\begin{frame}")) {
+            body = "\\begin{frame}[plain]\n"
+                   + codeAsBeamerOverlay(body)
+                   + "\n"
+                   "\\end{frame}";
+        }
+
+        return "\\documentclass{beamer}\n"
+                + beamerPreamble.join("\n")
+                + "\n\\begin{document}\n"
+                + body
+                + "\n"
+                + "\\end{document}\n";
+    }
 
     return TEGlobals::Instance.getTexPreamble()
             + "\n\\begin{document}\n"
@@ -197,7 +254,7 @@ void TexCompiler::startPendingJob()
             if (file.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text))
             {
                 QTextStream stream(&file);
-                stream << buildTexDocument(currentJob.code);
+                stream << buildTexDocument(currentJob.code, currentJob.beamerMode);
                 file.close();
 
                 emit processRunningChanged(true);

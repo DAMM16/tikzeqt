@@ -11,7 +11,7 @@
    </rect>
   </property>
   <property name="windowTitle">
-   <string>MainWindow</string>
+   <string>TikzEqt</string>
   </property>
   <widget class="QWidget" name="centralWidget">
    <layout class="QHBoxLayout" name="horizontalLayout">
@@ -369,7 +369,7 @@
   </action>
   <action name="actionTikzEdt_Online_Help">
    <property name="text">
-    <string>TikzEdt Online Help</string>
+    <string>TikzEqt Online Help</string>
    </property>
   </action>
   <action name="actionCheck_for_new_Version">

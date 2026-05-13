@@ -15,11 +15,14 @@ public:
     ~PdfImageProvider();
     Poppler::Document *document();
     qreal resolution() const;
+    int currentPage() const;
+    int pageCount() const;
 
     static PdfImageProvider Instance;
 
 signals:
     void pixmapReady(const QPixmap &pixmap);
+    void pageChanged(int currentPage, int pageCount);
     void statusMessage(QString text, bool isError);
 
 public slots:
@@ -27,14 +30,17 @@ public slots:
     void setResolution(qreal resolution);
     void setDocumentId(int id);
     void pdfReady(CompilationResult res);
+    void showPage(int page = -1);
+    void showNextPage();
+    void showPreviousPage();
 
 protected:
-    void showPage(int page = -1);
     void render();
 
     Poppler::Document *doc;
     qreal theresolution;
     int document_id;
+    int current_page;
 };
 
 #endif // PDFIMAGEPROVIDER_H

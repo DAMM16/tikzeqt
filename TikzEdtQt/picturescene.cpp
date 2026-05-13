@@ -4,10 +4,483 @@
 #include <QGraphicsSceneMouseEvent>
 #include <QGraphicsView>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPen>
 #include <QRegularExpression>
 #include <QTimer>
 #include <QtMath>
+#include <climits>
+
+namespace {
+const int ArcHandleBase = 1000000;
+const qreal CoordinateHandleRadius = 4.0;
+
+QRegularExpression numericCoordinateExpression()
+{
+    return QRegularExpression("([+-]?\\d+(?:\\.\\d+)?)\\s*,\\s*([+-]?\\d+(?:\\.\\d+)?)");
+}
+
+bool isEscaped(const QString &text, int index)
+{
+    int slashCount = 0;
+    for (int i = index - 1; i >= 0 && text[i] == '\\'; --i)
+        ++slashCount;
+    return slashCount % 2 == 1;
+}
+
+int matchingBrace(const QString &text, int openBrace)
+{
+    int depth = 0;
+    for (int i = openBrace; i < text.length(); ++i) {
+        if (text[i] == '%' && !isEscaped(text, i)) {
+            while (i < text.length() && text[i] != '\n')
+                ++i;
+            continue;
+        }
+        if (text[i] == '{')
+            ++depth;
+        else if (text[i] == '}') {
+            --depth;
+            if (depth == 0)
+                return i;
+        }
+    }
+    return -1;
+}
+
+int nextNonSpace(const QString &text, int index)
+{
+    while (index < text.length() && text[index].isSpace())
+        ++index;
+    return index;
+}
+
+int nextBraceStart(const QString &text, int index)
+{
+    index = nextNonSpace(text, index);
+    return index < text.length() && text[index] == '{' ? index : -1;
+}
+
+bool overlaySpecMatches(const QString &spec, int page)
+{
+    if (spec.trimmed().isEmpty())
+        return true;
+
+    for (const QString &rawPart : spec.split(',', Qt::SkipEmptyParts)) {
+        QString part = rawPart.trimmed();
+        if (part == "-")
+            return true;
+        if (part.contains('+'))
+            return true;
+
+        int dash = part.indexOf('-');
+        if (dash >= 0) {
+            QString startText = part.left(dash).trimmed();
+            QString endText = part.mid(dash + 1).trimmed();
+            bool startOk = false;
+            bool endOk = false;
+            int start = startText.isEmpty() ? 1 : startText.toInt(&startOk);
+            int end = endText.isEmpty() ? INT_MAX : endText.toInt(&endOk);
+            if ((startText.isEmpty() || startOk) && (endText.isEmpty() || endOk)
+                    && page >= start && page <= end)
+                return true;
+            continue;
+        }
+
+        bool ok = false;
+        int single = part.toInt(&ok);
+        if (ok && page == single)
+            return true;
+    }
+
+    return false;
+}
+
+QVector<bool> visibleSourceMask(const QString &sourceCode, bool beamerMode, int beamerPage, bool showAllBeamerNodes)
+{
+    QVector<bool> mask(sourceCode.length(), true);
+
+    for (int i = 0; i < sourceCode.length(); ++i) {
+        if (sourceCode[i] != '%' || isEscaped(sourceCode, i))
+            continue;
+        while (i < sourceCode.length() && sourceCode[i] != '\n') {
+            mask[i] = false;
+            ++i;
+        }
+    }
+
+    if (!beamerMode || showAllBeamerNodes)
+        return mask;
+
+    auto applyRange = [&](int start, int end, bool visible) {
+        start = qMax(0, start);
+        end = qMin(end, sourceCode.length());
+        for (int i = start; i < end; ++i)
+            mask[i] = mask[i] && visible;
+    };
+
+    QRegularExpression commandExpression("\\\\(only|uncover|visible|invisible|onslide|alt)\\s*<([^>]*)>");
+    QRegularExpressionMatchIterator commandMatches = commandExpression.globalMatch(sourceCode);
+    while (commandMatches.hasNext()) {
+        QRegularExpressionMatch match = commandMatches.next();
+        QString command = match.captured(1);
+        bool visible = overlaySpecMatches(match.captured(2), beamerPage);
+        int firstBrace = nextBraceStart(sourceCode, match.capturedEnd(0));
+        if (firstBrace < 0)
+            continue;
+        int firstEnd = matchingBrace(sourceCode, firstBrace);
+        if (firstEnd < 0)
+            continue;
+
+        if (command == "alt") {
+            applyRange(firstBrace + 1, firstEnd, visible);
+            int secondBrace = nextBraceStart(sourceCode, firstEnd + 1);
+            if (secondBrace >= 0) {
+                int secondEnd = matchingBrace(sourceCode, secondBrace);
+                if (secondEnd >= 0)
+                    applyRange(secondBrace + 1, secondEnd, !visible);
+            }
+        } else {
+            applyRange(firstBrace + 1, firstEnd, command == "invisible" ? !visible : visible);
+        }
+    }
+
+    QRegularExpression tikzCommandExpression("\\\\(draw|path|node|coordinate|fill|filldraw)\\b\\s*<([^>]*)>");
+    QRegularExpressionMatchIterator tikzCommandMatches = tikzCommandExpression.globalMatch(sourceCode);
+    while (tikzCommandMatches.hasNext()) {
+        QRegularExpressionMatch match = tikzCommandMatches.next();
+        int end = sourceCode.indexOf(';', match.capturedEnd(0));
+        if (end < 0)
+            end = sourceCode.length();
+        else
+            ++end;
+        applyRange(match.capturedEnd(0), end, overlaySpecMatches(match.captured(2), beamerPage));
+    }
+
+    QRegularExpression envExpression("\\\\begin\\{(onlyenv|uncoverenv|visibleenv|invisibleenv|altenv)\\}\\s*<([^>]*)>");
+    QRegularExpressionMatchIterator envMatches = envExpression.globalMatch(sourceCode);
+    while (envMatches.hasNext()) {
+        QRegularExpressionMatch match = envMatches.next();
+        QString env = match.captured(1);
+        bool visible = overlaySpecMatches(match.captured(2), beamerPage);
+        QString endToken = "\\end{" + env + "}";
+        int end = sourceCode.indexOf(endToken, match.capturedEnd(0));
+        if (end < 0)
+            continue;
+        applyRange(match.capturedEnd(0), end, env == "invisibleenv" ? !visible : visible);
+    }
+
+    return mask;
+}
+
+bool rangeVisible(const QVector<bool> &mask, int start, int length)
+{
+    if (start < 0 || length <= 0 || start >= mask.size())
+        return false;
+    int end = qMin(start + length, mask.size());
+    for (int i = start; i < end; ++i) {
+        if (mask[i])
+            return true;
+    }
+    return false;
+}
+
+bool containsVisibleSemicolon(const QString &text, const QVector<bool> &mask, int start, int end)
+{
+    start = qMax(0, start);
+    end = qMin(end, text.length());
+    for (int i = start; i < end && i < mask.size(); ++i) {
+        if (text[i] == ';' && mask[i])
+            return true;
+    }
+    return false;
+}
+
+double tikzLengthToCentimeters(const QString &raw, bool *ok = 0)
+{
+    QRegularExpression lengthExpression("^\\s*([+-]?\\d+(?:\\.\\d+)?)\\s*([a-zA-Z]*)\\s*$");
+    QRegularExpressionMatch match = lengthExpression.match(raw);
+    if (!match.hasMatch()) {
+        if (ok)
+            *ok = false;
+        return 0.0;
+    }
+
+    bool numberOk = false;
+    double value = match.captured(1).toDouble(&numberOk);
+    QString unit = match.captured(2).toLower();
+    if (!numberOk) {
+        if (ok)
+            *ok = false;
+        return 0.0;
+    }
+
+    if (unit.isEmpty() || unit == "cm") {
+        if (ok)
+            *ok = true;
+        return value;
+    }
+    if (unit == "mm") {
+        if (ok)
+            *ok = true;
+        return value / 10.0;
+    }
+    if (unit == "pt") {
+        if (ok)
+            *ok = true;
+        return value * 2.54 / 72.27;
+    }
+    if (unit == "bp") {
+        if (ok)
+            *ok = true;
+        return value * 2.54 / 72.0;
+    }
+    if (unit == "in") {
+        if (ok)
+            *ok = true;
+        return value * 2.54;
+    }
+
+    if (ok)
+        *ok = false;
+    return 0.0;
+}
+
+QPointF translationFromOptions(const QString &options)
+{
+    QPointF offset;
+    QString number = "[+-]?\\d+(?:\\.\\d+)?";
+
+    QRegularExpression shiftExpression("\\bshift\\s*=\\s*\\{?\\(\\s*(" + number + ")\\s*,\\s*(" + number + ")\\s*\\)\\}?");
+    QRegularExpressionMatchIterator shifts = shiftExpression.globalMatch(options);
+    while (shifts.hasNext()) {
+        QRegularExpressionMatch match = shifts.next();
+        offset += QPointF(match.captured(1).toDouble(), match.captured(2).toDouble());
+    }
+
+    QRegularExpression xshiftExpression("\\bxshift\\s*=\\s*([^,\\]\\}]+)");
+    QRegularExpressionMatchIterator xshifts = xshiftExpression.globalMatch(options);
+    while (xshifts.hasNext()) {
+        QRegularExpressionMatch match = xshifts.next();
+        bool ok = false;
+        double value = tikzLengthToCentimeters(match.captured(1), &ok);
+        if (ok)
+            offset.rx() += value;
+    }
+
+    QRegularExpression yshiftExpression("\\byshift\\s*=\\s*([^,\\]\\}]+)");
+    QRegularExpressionMatchIterator yshifts = yshiftExpression.globalMatch(options);
+    while (yshifts.hasNext()) {
+        QRegularExpressionMatch match = yshifts.next();
+        bool ok = false;
+        double value = tikzLengthToCentimeters(match.captured(1), &ok);
+        if (ok)
+            offset.ry() += value;
+    }
+
+    return offset;
+}
+
+int matchingBracket(const QString &text, int openBracket)
+{
+    int depth = 0;
+    for (int i = openBracket; i < text.length(); ++i) {
+        if (text[i] == '%' && !isEscaped(text, i)) {
+            while (i < text.length() && text[i] != '\n')
+                ++i;
+            continue;
+        }
+        if (text[i] == '[')
+            ++depth;
+        else if (text[i] == ']') {
+            --depth;
+            if (depth == 0)
+                return i;
+        }
+    }
+    return -1;
+}
+
+int nextOptionStart(const QString &text, int index)
+{
+    index = nextNonSpace(text, index);
+    return index < text.length() && text[index] == '[' ? index : -1;
+}
+
+bool isInsideRange(const QVector<QPair<int, int> > &ranges, int index)
+{
+    for (const QPair<int, int> &range : ranges) {
+        if (index >= range.first && index < range.second)
+            return true;
+    }
+    return false;
+}
+
+QVector<QPair<int, int> > optionRangesBefore(const QString &sourceCode, int limit)
+{
+    QVector<QPair<int, int> > ranges;
+    QRegularExpression optionExpression("\\[[^\\]]*\\]");
+    QRegularExpressionMatchIterator it = optionExpression.globalMatch(sourceCode.left(limit));
+    while (it.hasNext()) {
+        QRegularExpressionMatch match = it.next();
+        ranges.append(qMakePair(match.capturedStart(0), match.capturedEnd(0)));
+    }
+    return ranges;
+}
+
+QPointF transformedCurrentPoint(const QPointF &localPoint, const QPointF &base,
+                                const QString &modifier, const QPointF &transformOffset)
+{
+    if (modifier == "+" || modifier == "++")
+        return base + localPoint;
+    return localPoint + transformOffset;
+}
+
+QPointF translationOffsetAt(const QString &sourceCode, int index)
+{
+    QVector<QPointF> scopeStack;
+    QSet<int> consumedOptionStarts;
+    QPointF scopeOffset;
+    QPointF pathOffset;
+    int lastStatementStart = 0;
+
+    QRegularExpression tokenExpression("\\\\begin\\{(tikzpicture|scope)\\}|\\\\end\\{(tikzpicture|scope)\\}|\\\\(?:draw|path|node|coordinate|fill|filldraw)\\b|\\[[^\\]]*\\]|;");
+    QRegularExpressionMatchIterator it = tokenExpression.globalMatch(sourceCode.left(index));
+    while (it.hasNext()) {
+        QRegularExpressionMatch match = it.next();
+        int start = match.capturedStart(0);
+        QString token = match.captured(0);
+
+        if (token == ";") {
+            pathOffset = QPointF();
+            lastStatementStart = match.capturedEnd(0);
+            continue;
+        }
+
+        if (token.startsWith("\\end")) {
+            if (!scopeStack.isEmpty()) {
+                scopeOffset -= scopeStack.takeLast();
+                pathOffset = QPointF();
+            }
+            continue;
+        }
+
+        if (token.startsWith("\\begin")) {
+            QString env = match.captured(1);
+            int optionStart = nextOptionStart(sourceCode, match.capturedEnd(0));
+            QPointF offset;
+            if (optionStart >= 0) {
+                int optionEnd = matchingBracket(sourceCode, optionStart);
+                if (optionEnd >= 0 && optionEnd < index) {
+                    offset = translationFromOptions(sourceCode.mid(optionStart + 1, optionEnd - optionStart - 1));
+                    consumedOptionStarts.insert(optionStart);
+                }
+            }
+            Q_UNUSED(env);
+            scopeStack.append(offset);
+            scopeOffset += offset;
+            pathOffset = QPointF();
+            continue;
+        }
+
+        if (token.startsWith("\\")) {
+            continue;
+        }
+
+        if (token.startsWith("[") && start >= lastStatementStart && !consumedOptionStarts.contains(start)) {
+            pathOffset += translationFromOptions(token.mid(1, token.length() - 2));
+            continue;
+        }
+    }
+
+    return scopeOffset + pathOffset;
+}
+
+double tikzPictureScaleFromSource(const QString &sourceCode)
+{
+    QRegularExpression beginExpression("\\\\begin\\{tikzpicture\\}");
+    QRegularExpressionMatch beginMatch = beginExpression.match(sourceCode);
+    if (!beginMatch.hasMatch())
+        return 1.0;
+
+    int optionStart = nextOptionStart(sourceCode, beginMatch.capturedEnd(0));
+    if (optionStart < 0)
+        return 1.0;
+
+    int optionEnd = matchingBracket(sourceCode, optionStart);
+    if (optionEnd < 0)
+        return 1.0;
+
+    QString options = sourceCode.mid(optionStart + 1, optionEnd - optionStart - 1);
+    QRegularExpression scaleExpression("(?:^|,)\\s*scale\\s*=\\s*([+-]?\\d+(?:\\.\\d+)?)");
+    QRegularExpressionMatch scaleMatch = scaleExpression.match(options);
+    if (!scaleMatch.hasMatch())
+        return 1.0;
+
+    double scale = scaleMatch.captured(1).toDouble();
+    return qFuzzyIsNull(scale) ? 1.0 : scale;
+}
+
+bool isLikelyNamedCoordinateDefinition(const QString &sourceCode, int tokenStart, int tokenEnd)
+{
+    int statementStart = sourceCode.lastIndexOf(';', tokenStart);
+    statementStart = statementStart < 0 ? 0 : statementStart + 1;
+    int statementEnd = sourceCode.indexOf(';', tokenEnd);
+    statementEnd = statementEnd < 0 ? sourceCode.length() : statementEnd;
+
+    QString before = sourceCode.mid(statementStart, tokenStart - statementStart).trimmed();
+    QString after = sourceCode.mid(tokenEnd, statementEnd - tokenEnd);
+    if (before.endsWith("node") || before.endsWith("coordinate"))
+        return true;
+
+    QRegularExpression commandExpression("\\\\(node|coordinate)\\b");
+    if (commandExpression.match(before).hasMatch()
+            && QRegularExpression("^\\s*at\\b").match(after).hasMatch())
+        return true;
+
+    return false;
+}
+
+QHash<QString, QPointF> collectNamedCoordinatePositions(const QString &sourceCode, const QVector<bool> &mask)
+{
+    QHash<QString, QPointF> names;
+    const QVector<QPair<int, int> > optionRanges = optionRangesBefore(sourceCode, sourceCode.length());
+    QString number = "[+-]?\\d+(?:\\.\\d+)?";
+    QString name = "[A-Za-z_][A-Za-z0-9_:.\\-]*";
+
+    QRegularExpression namedAtExpression("\\\\(?:node|coordinate)\\b[^;]*?\\((" + name
+                                         + ")\\)\\s*at\\s*\\((" + number + ")\\s*,\\s*("
+                                         + number + ")\\)");
+    QRegularExpressionMatchIterator namedAt = namedAtExpression.globalMatch(sourceCode);
+    while (namedAt.hasNext()) {
+        QRegularExpressionMatch match = namedAt.next();
+        if (!rangeVisible(mask, match.capturedStart(0), match.capturedLength(0)))
+            continue;
+        if (isInsideRange(optionRanges, match.capturedStart(0)))
+            continue;
+        QPointF offset = translationOffsetAt(sourceCode, match.capturedStart(0));
+        names.insert(match.captured(1), QPointF(match.captured(2).toDouble(),
+                                                match.captured(3).toDouble()) + offset);
+    }
+
+    QRegularExpression trailingNodeExpression("\\((" + number + ")\\s*,\\s*(" + number
+                                              + ")\\)\\s*node\\b(?:\\s*\\[[^\\]]*\\])?\\s*\\(("
+                                              + name + ")\\)");
+    QRegularExpressionMatchIterator trailingNodes = trailingNodeExpression.globalMatch(sourceCode);
+    while (trailingNodes.hasNext()) {
+        QRegularExpressionMatch match = trailingNodes.next();
+        if (!rangeVisible(mask, match.capturedStart(0), match.capturedLength(0)))
+            continue;
+        if (isInsideRange(optionRanges, match.capturedStart(0)))
+            continue;
+        QPointF offset = translationOffsetAt(sourceCode, match.capturedStart(0));
+        names.insert(match.captured(3), QPointF(match.captured(1).toDouble(),
+                                                match.captured(2).toDouble()) + offset);
+    }
+
+    return names;
+}
+}
 
 CoordinateHandle::CoordinateHandle(int index, QGraphicsItem *parent) :
     QGraphicsObject(parent),
@@ -15,13 +488,22 @@ CoordinateHandle::CoordinateHandle(int index, QGraphicsItem *parent) :
 {
     setAcceptedMouseButtons(Qt::LeftButton);
     setAcceptHoverEvents(true);
-    setCursor(QCursor(Qt::OpenHandCursor));
     setFlag(QGraphicsItem::ItemIgnoresTransformations);
 }
 
 QRectF CoordinateHandle::boundingRect() const
 {
-    return QRectF(-6, -6, 12, 12);
+    return QRectF(-CoordinateHandleRadius,
+                  -CoordinateHandleRadius,
+                  2 * CoordinateHandleRadius,
+                  2 * CoordinateHandleRadius);
+}
+
+QPainterPath CoordinateHandle::shape() const
+{
+    QPainterPath path;
+    path.addEllipse(boundingRect());
+    return path;
 }
 
 void CoordinateHandle::paint(QPainter *painter, const QStyleOptionGraphicsItem *, QWidget *)
@@ -31,8 +513,8 @@ void CoordinateHandle::paint(QPainter *painter, const QStyleOptionGraphicsItem *
     painter->setBrush(isSelected ? QColor(255, 150, 60, 225) : QColor(60, 140, 255, 210));
     painter->drawEllipse(boundingRect());
     painter->setPen(QPen(Qt::white, 1));
-    painter->drawLine(QPointF(-3, 0), QPointF(3, 0));
-    painter->drawLine(QPointF(0, -3), QPointF(0, 3));
+    painter->drawLine(QPointF(-4.5, 0), QPointF(4.5, 0));
+    painter->drawLine(QPointF(0, -4.5), QPointF(0, 4.5));
 }
 
 void CoordinateHandle::setSelectedVisual(bool selected)
@@ -51,19 +533,27 @@ int CoordinateHandle::index() const
 
 void CoordinateHandle::mousePressEvent(QGraphicsSceneMouseEvent *event)
 {
+    dragMovedEnough = false;
+    dragPressScenePos = event->scenePos();
     emit pressed(coordinateIndex, event->modifiers());
     event->accept();
 }
 
 void CoordinateHandle::mouseMoveEvent(QGraphicsSceneMouseEvent *event)
 {
-    emit moved(coordinateIndex, event->scenePos());
+    if (QLineF(dragPressScenePos, event->scenePos()).length() > 5.0)
+        dragMovedEnough = true;
+
+    if (dragMovedEnough)
+        emit moved(coordinateIndex, event->scenePos());
     event->accept();
 }
 
 void CoordinateHandle::mouseReleaseEvent(QGraphicsSceneMouseEvent *event)
 {
-    emit dragFinished(coordinateIndex, event->scenePos());
+    if (dragMovedEnough)
+        emit dragFinished(coordinateIndex, event->scenePos());
+    dragMovedEnough = false;
     event->accept();
 }
 
@@ -76,6 +566,15 @@ PictureScene::PictureScene(QObject *parent) :
     this->addItem(pdfView);
     pdfView->show();
     pdfView->setPos(0,0);
+
+    pageBorder = new QGraphicsRectItem();
+    QPen pageBorderPen(Qt::red, 1.0, Qt::DashLine);
+    pageBorderPen.setCosmetic(true);
+    pageBorder->setPen(pageBorderPen);
+    pageBorder->setBrush(Qt::NoBrush);
+    pageBorder->setZValue(1.5);
+    pageBorder->hide();
+    addItem(pageBorder);
 
     selectionRect = new QGraphicsRectItem();
     QPen selectionPen(QColor(180, 70, 20), 1, Qt::DashLine);
@@ -101,6 +600,14 @@ PictureScene::PictureScene(QObject *parent) :
     ellipsePreview->setZValue(4);
     ellipsePreview->hide();
     addItem(ellipsePreview);
+
+    arcPreview = new QGraphicsPathItem();
+    QPen arcPen(QColor(180, 70, 20), 1.5, Qt::DashLine);
+    arcPen.setCosmetic(true);
+    arcPreview->setPen(arcPen);
+    arcPreview->setZValue(4.5);
+    arcPreview->hide();
+    addItem(arcPreview);
 }
 
 
@@ -108,27 +615,102 @@ void PictureScene::onPdfImageReady(const QPixmap &pic)
 {
     pdfView->setPixmap(pic);
     setSceneRect(pdfView->boundingRect());
+    if (pageBorder) {
+        pageBorder->setRect(pdfView->boundingRect().adjusted(0.5, 0.5, -0.5, -0.5));
+        pageBorder->setVisible(beamerMode && !pic.isNull());
+    }
     rebuildOverlay();
 }
 
 void PictureScene::setSourceCode(const QString &code)
 {
     sourceCode = code;
+    tikzPictureScale = tikzPictureScaleFromSource(sourceCode);
     coordinates.clear();
+    arcs.clear();
 
+    const QVector<bool> visibleMask = visibleSourceMask(sourceCode, beamerMode, beamerPage, showAllBeamerNodes);
+    const QVector<QPair<int, int> > optionRanges = optionRangesBefore(sourceCode, sourceCode.length());
+    const QHash<QString, QPointF> namedCoordinates = collectNamedCoordinatePositions(sourceCode, visibleMask);
+    const QRegularExpression numericExpression = numericCoordinateExpression();
     QRegularExpression coordinateExpression(
-                "\\(([+-]?\\d+(?:\\.\\d+)?),\\s*([+-]?\\d+(?:\\.\\d+)?)\\)");
+                "(\\+\\+|\\+)?\\(\\s*([A-Za-z_][A-Za-z0-9_:.\\-]*|[+-]?\\d+(?:\\.\\d+)?\\s*,\\s*[+-]?\\d+(?:\\.\\d+)?)\\s*\\)");
     QRegularExpressionMatchIterator it = coordinateExpression.globalMatch(sourceCode);
+    QPointF currentPoint;
+    bool hasCurrentPoint = false;
+    int previousEnd = 0;
     while (it.hasNext()) {
         QRegularExpressionMatch match = it.next();
+        int matchStart = match.capturedStart(0);
+        int matchEnd = match.capturedEnd(0);
+        if (containsVisibleSemicolon(sourceCode, visibleMask, previousEnd, matchStart))
+            hasCurrentPoint = false;
+
+        previousEnd = matchEnd;
+        if (!rangeVisible(visibleMask, matchStart, match.capturedLength(0)))
+            continue;
+        if (isInsideRange(optionRanges, matchStart))
+            continue;
+
+        const QString modifier = match.captured(1);
+        const QString content = match.captured(2).trimmed();
+        const bool relative = modifier == "+" || modifier == "++";
+
         TikzCoordinateRef coordinate;
         coordinate.start = match.capturedStart(0);
         coordinate.length = match.capturedLength(0);
-        coordinate.x = match.captured(1).toDouble();
-        coordinate.y = match.captured(2).toDouble();
+        coordinate.modifier = modifier;
+        coordinate.base = hasCurrentPoint ? currentPoint : QPointF();
+        coordinate.transformOffset = translationOffsetAt(sourceCode, matchStart);
+
+        QRegularExpressionMatch numericMatch = numericExpression.match(content);
+        if (numericMatch.hasMatch() && numericMatch.capturedStart(0) == 0
+                && numericMatch.capturedLength(0) == content.length()) {
+            coordinate.localX = numericMatch.captured(1).toDouble();
+            coordinate.localY = numericMatch.captured(2).toDouble();
+            QPointF absolutePoint = transformedCurrentPoint(QPointF(coordinate.localX, coordinate.localY),
+                                                            coordinate.base,
+                                                            modifier,
+                                                            coordinate.transformOffset);
+            coordinate.x = absolutePoint.x();
+            coordinate.y = absolutePoint.y();
+        } else {
+            if (isLikelyNamedCoordinateDefinition(sourceCode, coordinate.start,
+                                                  coordinate.start + coordinate.length))
+                continue;
+            if (!namedCoordinates.contains(content))
+                continue;
+
+            QPointF namedPoint = namedCoordinates.value(content);
+            coordinate.name = content;
+            coordinate.named = true;
+            coordinate.editable = false;
+            coordinate.localX = namedPoint.x();
+            coordinate.localY = namedPoint.y();
+            QPointF absolutePoint = transformedCurrentPoint(namedPoint,
+                                                            coordinate.base,
+                                                            modifier,
+                                                            coordinate.transformOffset);
+            coordinate.x = absolutePoint.x();
+            coordinate.y = absolutePoint.y();
+        }
+
+        if (!coordinate.editable) {
+            if (modifier != "+") {
+                currentPoint = QPointF(coordinate.x, coordinate.y);
+                hasCurrentPoint = true;
+            }
+            continue;
+        }
+
         coordinates.append(coordinate);
+        if (modifier != "+") {
+            currentPoint = QPointF(coordinate.x, coordinate.y);
+            hasCurrentPoint = true;
+        }
     }
 
+    parseArcReferences();
     rebuildOverlay();
 }
 
@@ -150,6 +732,24 @@ void PictureScene::setGridStep(double step)
     rebuildOverlay();
 }
 
+void PictureScene::setArcPolarGridEnabled(bool enabled)
+{
+    if (arcPolarGridEnabled == enabled)
+        return;
+
+    arcPolarGridEnabled = enabled;
+    update();
+}
+
+void PictureScene::setArcPolarAngleStep(double angle)
+{
+    if (angle <= 0)
+        return;
+
+    arcPolarAngleStep = angle;
+    update();
+}
+
 void PictureScene::setRenderResolution(double dpi)
 {
     if (dpi <= 0)
@@ -159,9 +759,47 @@ void PictureScene::setRenderResolution(double dpi)
     rebuildOverlay();
 }
 
+void PictureScene::setBeamerMode(bool enabled)
+{
+    if (beamerMode == enabled)
+        return;
+
+    beamerMode = enabled;
+    if (pageBorder)
+        pageBorder->setVisible(beamerMode && !pdfView->pixmap().isNull());
+    setSourceCode(sourceCode);
+}
+
+void PictureScene::setBeamerPage(int page)
+{
+    page = qMax(1, page);
+    if (beamerPage == page)
+        return;
+
+    beamerPage = page;
+    setSourceCode(sourceCode);
+}
+
+void PictureScene::setShowAllBeamerNodes(bool enabled)
+{
+    if (showAllBeamerNodes == enabled)
+        return;
+
+    showAllBeamerNodes = enabled;
+    setSourceCode(sourceCode);
+}
+
 void PictureScene::setActiveTool(WysiwygToolType tool)
 {
+    WysiwygToolType previousTool = activeTool;
     activeTool = tool;
+    if (tool == TOOL_ARC_EDIT)
+        arcEditHandlesVisible = true;
+    else if (previousTool == TOOL_ARC_EDIT) {
+        arcEditHandlesVisible = false;
+        clearArcHandles();
+        clearArcEditGuides();
+    }
     pendingEdgeStart = -1;
     drawingRectangle = false;
     drawingEllipse = false;
@@ -170,10 +808,15 @@ void PictureScene::setActiveTool(WysiwygToolType tool)
         rectanglePreview->hide();
     if (ellipsePreview)
         ellipsePreview->hide();
+    if (arcPreview)
+        arcPreview->hide();
     clearPathState();
+    clearArcState();
     clearToolPreview();
     clearBezierControlPreviews();
     clearShapePreviewLines();
+    if (tool == TOOL_ARC_EDIT)
+        rebuildArcHandles();
     updateToolCursor();
 }
 
@@ -192,6 +835,15 @@ void PictureScene::setCoordinateModifier(const QString &modifier)
     coordinateModifier = modifier;
 }
 
+void PictureScene::setVerticesVisible(bool visible)
+{
+    if (verticesVisible == visible)
+        return;
+
+    verticesVisible = visible;
+    rebuildOverlay();
+}
+
 bool PictureScene::completeActiveToolForExit()
 {
     if (activeTool == TOOL_PATH || activeTool == TOOL_SMOOTH) {
@@ -203,6 +855,14 @@ bool PictureScene::completeActiveToolForExit()
         finishBezierPath();
         return true;
     }
+
+    if (activeTool == TOOL_ARC) {
+        clearArcState();
+        return true;
+    }
+
+    if (activeTool == TOOL_ARC_EDIT)
+        return true;
 
     if (activeTool == TOOL_EDGE) {
         pendingEdgeStart = -1;
@@ -237,6 +897,8 @@ bool PictureScene::completeActiveToolForExit()
 
 void PictureScene::rebuildOverlay()
 {
+    clearArcHandles();
+    clearArcEditGuides();
     for (CoordinateHandle *handle : handles) {
         removeItem(handle);
         handle->deleteLater();
@@ -255,6 +917,11 @@ void PictureScene::rebuildOverlay()
 
     rebuildGrid();
 
+    if (!verticesVisible) {
+        updateToolCursor();
+        return;
+    }
+
     for (int i = 0; i < coordinates.size(); ++i) {
         CoordinateHandle *handle = new CoordinateHandle(i);
         handle->setToolTip(QString("(%1,%2)").arg(coordinates[i].x).arg(coordinates[i].y));
@@ -267,6 +934,10 @@ void PictureScene::rebuildOverlay()
         handles.append(handle);
     }
     syncHandleSelection();
+    if (arcEditHandlesVisible || activeTool == TOOL_ARC_EDIT) {
+        rebuildArcEditGuides();
+        rebuildArcHandles();
+    }
     rebuildBezierOverlays();
     updateToolCursor();
 }
@@ -279,6 +950,13 @@ QRectF PictureScene::tikzBounds() const
 
     double pdfWidthCm = pdfView->pixmap().width() / pixelsPerCentimeter;
     double pdfHeightCm = pdfView->pixmap().height() / pixelsPerCentimeter;
+    if (beamerMode) {
+        return QRectF(-pdfWidthCm / 2.0,
+                      -pdfHeightCm / 2.0,
+                      pdfWidthCm,
+                      pdfHeightCm);
+    }
+
     QPointF center = coords.center();
 
     return QRectF(center.x() - pdfWidthCm / 2.0,
@@ -289,19 +967,38 @@ QRectF PictureScene::tikzBounds() const
 
 QRectF PictureScene::coordinateBounds() const
 {
-    if (coordinates.isEmpty())
+    if (coordinates.isEmpty() && arcs.isEmpty())
         return QRectF(-1, -1, 2, 2);
 
-    double minX = coordinates.first().x;
-    double maxX = coordinates.first().x;
-    double minY = coordinates.first().y;
-    double maxY = coordinates.first().y;
+    QPointF firstPoint;
+    if (!coordinates.isEmpty())
+        firstPoint = scaledTikzPoint(QPointF(coordinates.first().x, coordinates.first().y));
+    else
+        firstPoint = scaledTikzPoint(arcs.first().center);
+
+    double minX = firstPoint.x();
+    double maxX = firstPoint.x();
+    double minY = firstPoint.y();
+    double maxY = firstPoint.y();
 
     for (const TikzCoordinateRef &coordinate : coordinates) {
-        minX = qMin(minX, coordinate.x);
-        maxX = qMax(maxX, coordinate.x);
-        minY = qMin(minY, coordinate.y);
-        maxY = qMax(maxY, coordinate.y);
+        QPointF point = scaledTikzPoint(QPointF(coordinate.x, coordinate.y));
+        minX = qMin(minX, point.x());
+        maxX = qMax(maxX, point.x());
+        minY = qMin(minY, point.y());
+        maxY = qMax(maxY, point.y());
+    }
+
+    for (const TikzArcRef &arc : arcs) {
+        QVector<QPointF> points;
+        points << arc.center << arc.startPoint << arc.endPoint;
+        for (const QPointF &point : points) {
+            QPointF scaled = scaledTikzPoint(point);
+            minX = qMin(minX, scaled.x());
+            maxX = qMax(maxX, scaled.x());
+            minY = qMin(minY, scaled.y());
+            maxY = qMax(maxY, scaled.y());
+        }
     }
 
     if (qFuzzyCompare(minX, maxX)) {
@@ -316,22 +1013,42 @@ QRectF PictureScene::coordinateBounds() const
     return QRectF(QPointF(minX, minY), QPointF(maxX, maxY)).normalized();
 }
 
+QPointF PictureScene::beamerPreviewOffsetCm() const
+{
+    return QPointF();
+}
+
+QPointF PictureScene::scaledTikzPoint(const QPointF &point) const
+{
+    return QPointF(point.x() * tikzPictureScale, point.y() * tikzPictureScale);
+}
+
+QPointF PictureScene::unscaledTikzPoint(const QPointF &point) const
+{
+    if (qFuzzyIsNull(tikzPictureScale))
+        return point;
+    return QPointF(point.x() / tikzPictureScale, point.y() / tikzPictureScale);
+}
+
 QPointF PictureScene::tikzToScene(double x, double y) const
 {
     QRectF source = tikzBounds();
+    QPointF offset = beamerPreviewOffsetCm();
+    QPointF scaled = scaledTikzPoint(QPointF(x, y));
 
-    double sceneX = (x - source.left()) * pixelsPerCentimeter;
-    double sceneY = (source.bottom() - y) * pixelsPerCentimeter;
+    double sceneX = (scaled.x() - source.left() + offset.x()) * pixelsPerCentimeter;
+    double sceneY = (source.bottom() - scaled.y() - offset.y()) * pixelsPerCentimeter;
     return QPointF(sceneX, sceneY);
 }
 
 QPointF PictureScene::sceneToTikz(const QPointF &scenePoint) const
 {
     QRectF source = tikzBounds();
+    QPointF offset = beamerPreviewOffsetCm();
 
-    double x = scenePoint.x() / pixelsPerCentimeter + source.left();
-    double y = source.bottom() - scenePoint.y() / pixelsPerCentimeter;
-    return QPointF(x, y);
+    double scaledX = scenePoint.x() / pixelsPerCentimeter + source.left() - offset.x();
+    double scaledY = source.bottom() - scenePoint.y() / pixelsPerCentimeter - offset.y();
+    return unscaledTikzPoint(QPointF(scaledX, scaledY));
 }
 
 QString PictureScene::formatCoordinate(double x, double y) const
@@ -341,6 +1058,19 @@ QString PictureScene::formatCoordinate(double x, double y) const
             .arg(QString::number(y, 'f', 2));
 }
 
+QString PictureScene::replacementForCoordinate(const TikzCoordinateRef &coordinate,
+                                               const QPointF &absolutePoint) const
+{
+    if (coordinate.modifier == "+" || coordinate.modifier == "++") {
+        QPointF localPoint(absolutePoint.x() - coordinate.base.x(),
+                           absolutePoint.y() - coordinate.base.y());
+        return coordinate.modifier + formatCoordinate(localPoint.x(), localPoint.y());
+    }
+
+    QPointF localPoint = absolutePoint - coordinate.transformOffset;
+    return formatCoordinate(localPoint.x(), localPoint.y());
+}
+
 QPointF PictureScene::snappedTikzPoint(const QPointF &point) const
 {
     if (!gridEnabled || gridStep <= 0)
@@ -348,6 +1078,27 @@ QPointF PictureScene::snappedTikzPoint(const QPointF &point) const
 
     return QPointF(qRound(point.x() / gridStep) * gridStep,
                    qRound(point.y() / gridStep) * gridStep);
+}
+
+QPointF PictureScene::snappedArcPoint(const QPointF &point) const
+{
+    if (!arcPolarGridEnabled || activeTool != TOOL_ARC || pathPoints.isEmpty())
+        return snappedTikzPoint(point);
+
+    QPointF center = pathPoints.first();
+    double dx = point.x() - center.x();
+    double dy = point.y() - center.y();
+    double radius = qSqrt(dx * dx + dy * dy);
+    if (gridStep > 0)
+        radius = qRound(radius / gridStep) * gridStep;
+
+    double angle = qRadiansToDegrees(qAtan2(dy, dx));
+    if (arcPolarAngleStep > 0)
+        angle = qRound(angle / arcPolarAngleStep) * arcPolarAngleStep;
+
+    double radians = qDegreesToRadians(angle);
+    return QPointF(center.x() + radius * qCos(radians),
+                   center.y() + radius * qSin(radians));
 }
 
 void PictureScene::rebuildGrid()
@@ -364,32 +1115,292 @@ void PictureScene::clearGrid()
     gridLines.clear();
 }
 
+void PictureScene::parseArcReferences()
+{
+    arcs.clear();
+    const QVector<bool> visibleMask = visibleSourceMask(sourceCode, beamerMode, beamerPage, showAllBeamerNodes);
+
+    const QString number = "([+-]?\\d+(?:\\.\\d+)?)";
+    const QString coordinatePattern = "\\(" + number + "\\s*,\\s*" + number + "\\)";
+    QRegularExpression drawExpression("\\\\draw\\b([^;]*?\\barc\\s*\\([^;]*?\\)\\s*(?:--\\s*cycle\\s*)?);");
+    QRegularExpression coordinateExpression(coordinatePattern);
+    QRegularExpression arcExpression("\\barc\\s*\\(\\s*" + number + "\\s*:\\s*" + number + "\\s*:\\s*" + number + "\\s*\\)");
+
+    QRegularExpressionMatchIterator statements = drawExpression.globalMatch(sourceCode);
+    while (statements.hasNext()) {
+        QRegularExpressionMatch statement = statements.next();
+        if (!rangeVisible(visibleMask, statement.capturedStart(0), statement.capturedLength(0)))
+            continue;
+
+        QString body = statement.captured(1);
+        QRegularExpressionMatch arcMatch = arcExpression.match(body);
+        if (!arcMatch.hasMatch())
+            continue;
+
+        QString beforeArc = body.left(arcMatch.capturedStart(0));
+        QVector<QRegularExpressionMatch> pointMatches;
+        QRegularExpressionMatchIterator points = coordinateExpression.globalMatch(beforeArc);
+        while (points.hasNext())
+            pointMatches.append(points.next());
+        if (pointMatches.isEmpty())
+            continue;
+
+        QRegularExpressionMatch startMatch = pointMatches.last();
+        QPointF startPoint(startMatch.captured(1).toDouble(), startMatch.captured(2).toDouble());
+        double startAngle = arcMatch.captured(1).toDouble();
+        double endAngle = arcMatch.captured(2).toDouble();
+        double radius = arcMatch.captured(3).toDouble();
+        double startRadians = qDegreesToRadians(startAngle);
+        QPointF center(startPoint.x() - radius * qCos(startRadians),
+                       startPoint.y() - radius * qSin(startRadians));
+        bool pie = body.mid(arcMatch.capturedEnd(0)).contains(QRegularExpression("--\\s*cycle"));
+        if (pie && pointMatches.size() >= 2) {
+            QRegularExpressionMatch centerMatch = pointMatches.first();
+            center = QPointF(centerMatch.captured(1).toDouble(), centerMatch.captured(2).toDouble());
+        }
+
+        double endRadians = qDegreesToRadians(endAngle);
+        QPointF endPoint(center.x() + radius * qCos(endRadians),
+                         center.y() + radius * qSin(endRadians));
+
+        TikzArcRef arc;
+        arc.start = statement.capturedStart(0);
+        arc.length = statement.capturedLength(0);
+        arc.center = center;
+        arc.startPoint = startPoint;
+        arc.endPoint = endPoint;
+        arc.pie = pie;
+        arc.options = beforeArc.left(pointMatches.first().capturedStart(0)).trimmed();
+        arcs.append(arc);
+    }
+}
+
+QString PictureScene::arcCommand(const TikzArcRef &arc) const
+{
+    double radius = QLineF(arc.center, arc.startPoint).length();
+    double startAngle = qRadiansToDegrees(qAtan2(arc.startPoint.y() - arc.center.y(),
+                                                arc.startPoint.x() - arc.center.x()));
+    double endAngle = qRadiansToDegrees(qAtan2(arc.endPoint.y() - arc.center.y(),
+                                              arc.endPoint.x() - arc.center.x()));
+    double span = endAngle - startAngle;
+    while (span > 180.0)
+        span -= 360.0;
+    while (span <= -180.0)
+        span += 360.0;
+    endAngle = startAngle + span;
+
+    QString prefix = "\\draw";
+    if (!arc.options.isEmpty())
+        prefix += " " + arc.options;
+
+    QString arcPart = QString(" arc (%1:%2:%3)")
+            .arg(QString::number(startAngle, 'f', 2))
+            .arg(QString::number(endAngle, 'f', 2))
+            .arg(QString::number(radius, 'f', 2));
+
+    if (arc.pie) {
+        return prefix + " " + formatCoordinate(arc.center.x(), arc.center.y())
+                + " -- " + formatCoordinate(arc.startPoint.x(), arc.startPoint.y())
+                + arcPart + " -- cycle;";
+    }
+
+    return prefix + " " + formatCoordinate(arc.startPoint.x(), arc.startPoint.y()) + arcPart + ";";
+}
+
+int PictureScene::arcHandleIndex(int arcIndex, int pointIndex) const
+{
+    return ArcHandleBase + arcIndex * 3 + pointIndex;
+}
+
+bool PictureScene::decodeArcHandleIndex(int index, int &arcIndex, int &pointIndex) const
+{
+    if (index < ArcHandleBase)
+        return false;
+
+    int offset = index - ArcHandleBase;
+    arcIndex = offset / 3;
+    pointIndex = offset % 3;
+    return arcIndex >= 0 && arcIndex < arcs.size() && pointIndex >= 0 && pointIndex < 3;
+}
+
+int PictureScene::arcPointAt(const QPointF &scenePos) const
+{
+    const double tolerance = 8.0;
+    for (int arcIndex = 0; arcIndex < arcs.size(); ++arcIndex) {
+        QVector<QPointF> points;
+        points << arcs[arcIndex].center << arcs[arcIndex].startPoint << arcs[arcIndex].endPoint;
+        for (int pointIndex = 0; pointIndex < points.size(); ++pointIndex) {
+            QPointF scenePoint = tikzToScene(points[pointIndex].x(), points[pointIndex].y());
+            if (QLineF(scenePoint, scenePos).length() <= tolerance)
+                return arcHandleIndex(arcIndex, pointIndex);
+        }
+    }
+    return -1;
+}
+
+void PictureScene::rebuildArcHandles()
+{
+    clearArcHandles();
+    for (int arcIndex = 0; arcIndex < arcs.size(); ++arcIndex) {
+        QVector<QPointF> points;
+        points << arcs[arcIndex].center << arcs[arcIndex].startPoint << arcs[arcIndex].endPoint;
+        QStringList names;
+        names << "Arc center" << "Arc start" << "Arc end";
+        for (int pointIndex = 0; pointIndex < points.size(); ++pointIndex) {
+            CoordinateHandle *handle = new CoordinateHandle(arcHandleIndex(arcIndex, pointIndex));
+            handle->setToolTip(names[pointIndex] + " " + formatCoordinate(points[pointIndex].x(), points[pointIndex].y()));
+            handle->setZValue(pointIndex == 0 ? 6.3 : 6);
+            handle->setPos(tikzToScene(points[pointIndex].x(), points[pointIndex].y()));
+            connect(handle, SIGNAL(moved(int,QPointF)), this, SLOT(handleMoved(int,QPointF)));
+            connect(handle, SIGNAL(dragFinished(int,QPointF)), this, SLOT(handleDragFinished(int,QPointF)));
+            connect(handle, SIGNAL(pressed(int,Qt::KeyboardModifiers)), this, SLOT(handlePressed(int,Qt::KeyboardModifiers)));
+            addItem(handle);
+            arcHandles.append(handle);
+        }
+    }
+}
+
+void PictureScene::clearArcHandles()
+{
+    for (CoordinateHandle *handle : arcHandles) {
+        removeItem(handle);
+        handle->deleteLater();
+    }
+    arcHandles.clear();
+}
+
+void PictureScene::rebuildArcEditGuides()
+{
+    clearArcEditGuides();
+    QPen guidePen(QColor(180, 70, 20), 1.2, Qt::DashLine);
+    guidePen.setCosmetic(true);
+    for (const TikzArcRef &arc : arcs) {
+        QPointF centerScene = tikzToScene(arc.center.x(), arc.center.y());
+        QPointF startScene = tikzToScene(arc.startPoint.x(), arc.startPoint.y());
+        QPointF endScene = tikzToScene(arc.endPoint.x(), arc.endPoint.y());
+
+        QGraphicsLineItem *startRadius = addLine(QLineF(centerScene, startScene), guidePen);
+        QGraphicsLineItem *endRadius = addLine(QLineF(centerScene, endScene), guidePen);
+        startRadius->setZValue(4.2);
+        endRadius->setZValue(4.2);
+        arcEditGuideItems.append(startRadius);
+        arcEditGuideItems.append(endRadius);
+    }
+}
+
+void PictureScene::clearArcEditGuides()
+{
+    for (QGraphicsItem *item : arcEditGuideItems) {
+        removeItem(item);
+        delete item;
+    }
+    arcEditGuideItems.clear();
+}
+
+void PictureScene::finishArcHandleDrag(int index, const QPointF &scenePos)
+{
+    int arcIndex = -1;
+    int pointIndex = -1;
+    if (!decodeArcHandleIndex(index, arcIndex, pointIndex))
+        return;
+
+    TikzArcRef arc = arcs[arcIndex];
+    QPointF movedPoint = snappedTikzPoint(sceneToTikz(scenePos));
+    if (pointIndex == 0) {
+        QPointF delta = movedPoint - arc.center;
+        arc.center = movedPoint;
+        arc.startPoint += delta;
+        arc.endPoint += delta;
+        emit sourceCoordinateChanged(arc.start, arc.length, arcCommand(arc));
+        return;
+    }
+
+    double oldStartAngle = qAtan2(arc.startPoint.y() - arc.center.y(),
+                                  arc.startPoint.x() - arc.center.x());
+    double oldEndAngle = qAtan2(arc.endPoint.y() - arc.center.y(),
+                                arc.endPoint.x() - arc.center.x());
+    double newRadius = QLineF(arc.center, movedPoint).length();
+    if (newRadius <= 0.0001) {
+        emit statusMessage("Arc radius is too small.", true);
+        rebuildOverlay();
+        return;
+    }
+
+    double movedAngle = qAtan2(movedPoint.y() - arc.center.y(),
+                              movedPoint.x() - arc.center.x());
+    if (pointIndex == 1)
+        oldStartAngle = movedAngle;
+    else
+        oldEndAngle = movedAngle;
+
+    arc.startPoint = QPointF(arc.center.x() + newRadius * qCos(oldStartAngle),
+                             arc.center.y() + newRadius * qSin(oldStartAngle));
+    arc.endPoint = QPointF(arc.center.x() + newRadius * qCos(oldEndAngle),
+                           arc.center.y() + newRadius * qSin(oldEndAngle));
+
+    emit sourceCoordinateChanged(arc.start, arc.length, arcCommand(arc));
+}
+
 void PictureScene::drawForeground(QPainter *painter, const QRectF &rect)
 {
     QGraphicsScene::drawForeground(painter, rect);
-    if (!gridEnabled || gridStep <= 0 || pixelsPerCentimeter <= 0)
-        return;
+    if (gridEnabled && gridStep > 0 && pixelsPerCentimeter > 0) {
+        QPointF tikzTopLeft = sceneToTikz(rect.topLeft());
+        QPointF tikzBottomRight = sceneToTikz(rect.bottomRight());
+        double minX = qFloor(qMin(tikzTopLeft.x(), tikzBottomRight.x()) / gridStep) * gridStep;
+        double maxX = qCeil(qMax(tikzTopLeft.x(), tikzBottomRight.x()) / gridStep) * gridStep;
+        double minY = qFloor(qMin(tikzTopLeft.y(), tikzBottomRight.y()) / gridStep) * gridStep;
+        double maxY = qCeil(qMax(tikzTopLeft.y(), tikzBottomRight.y()) / gridStep) * gridStep;
 
-    QPointF tikzTopLeft = sceneToTikz(rect.topLeft());
-    QPointF tikzBottomRight = sceneToTikz(rect.bottomRight());
-    double minX = qFloor(qMin(tikzTopLeft.x(), tikzBottomRight.x()) / gridStep) * gridStep;
-    double maxX = qCeil(qMax(tikzTopLeft.x(), tikzBottomRight.x()) / gridStep) * gridStep;
-    double minY = qFloor(qMin(tikzTopLeft.y(), tikzBottomRight.y()) / gridStep) * gridStep;
-    double maxY = qCeil(qMax(tikzTopLeft.y(), tikzBottomRight.y()) / gridStep) * gridStep;
+        QPen gridPen(QColor(30, 90, 180, 70), 1);
+        gridPen.setCosmetic(true);
+        QPen axisPen(QColor(30, 90, 180, 130), 1.5);
+        axisPen.setCosmetic(true);
 
-    QPen gridPen(QColor(30, 90, 180, 70), 1);
-    gridPen.setCosmetic(true);
-    QPen axisPen(QColor(30, 90, 180, 130), 1.5);
-    axisPen.setCosmetic(true);
+        for (double x = minX; x <= maxX + gridStep / 2; x += gridStep) {
+            painter->setPen(qFuzzyIsNull(x) ? axisPen : gridPen);
+            painter->drawLine(QLineF(tikzToScene(x, minY), tikzToScene(x, maxY)));
+        }
 
-    for (double x = minX; x <= maxX + gridStep / 2; x += gridStep) {
-        painter->setPen(qFuzzyIsNull(x) ? axisPen : gridPen);
-        painter->drawLine(QLineF(tikzToScene(x, minY), tikzToScene(x, maxY)));
+        for (double y = minY; y <= maxY + gridStep / 2; y += gridStep) {
+            painter->setPen(qFuzzyIsNull(y) ? axisPen : gridPen);
+            painter->drawLine(QLineF(tikzToScene(minX, y), tikzToScene(maxX, y)));
+        }
     }
 
-    for (double y = minY; y <= maxY + gridStep / 2; y += gridStep) {
-        painter->setPen(qFuzzyIsNull(y) ? axisPen : gridPen);
-        painter->drawLine(QLineF(tikzToScene(minX, y), tikzToScene(maxX, y)));
+    if (arcPolarGridEnabled && activeTool == TOOL_ARC && !pathPoints.isEmpty()
+            && gridStep > 0 && arcPolarAngleStep > 0 && pixelsPerCentimeter > 0) {
+        QPointF centerTikz = pathPoints.first();
+        QPointF centerScene = tikzToScene(centerTikz.x(), centerTikz.y());
+        QPointF topLeft = sceneToTikz(rect.topLeft());
+        QPointF topRight = sceneToTikz(rect.topRight());
+        QPointF bottomLeft = sceneToTikz(rect.bottomLeft());
+        QPointF bottomRight = sceneToTikz(rect.bottomRight());
+        double maxRadius = qMax(QLineF(centerTikz, topLeft).length(),
+                                qMax(QLineF(centerTikz, topRight).length(),
+                                     qMax(QLineF(centerTikz, bottomLeft).length(),
+                                          QLineF(centerTikz, bottomRight).length())));
+
+        QPen polarPen(QColor(180, 70, 20, 95), 1, Qt::DashLine);
+        polarPen.setCosmetic(true);
+        QPen polarAxisPen(QColor(180, 70, 20, 145), 1.5);
+        polarAxisPen.setCosmetic(true);
+
+        painter->setPen(polarPen);
+        for (double r = gridStep; r <= maxRadius + gridStep / 2; r += gridStep) {
+            double rs = qAbs(r * tikzPictureScale) * pixelsPerCentimeter;
+            painter->drawEllipse(centerScene, rs, rs);
+        }
+
+        for (double angle = 0; angle < 360.0; angle += arcPolarAngleStep) {
+            double radians = qDegreesToRadians(angle);
+            QPointF endTikz(centerTikz.x() + maxRadius * qCos(radians),
+                            centerTikz.y() + maxRadius * qSin(radians));
+            painter->setPen(qFuzzyIsNull(qSin(radians)) || qFuzzyIsNull(qCos(radians))
+                            ? polarAxisPen
+                            : polarPen);
+            painter->drawLine(QLineF(centerScene, tikzToScene(endTikz.x(), endTikz.y())));
+        }
     }
 }
 
@@ -510,6 +1521,142 @@ void PictureScene::clearShapePreviewLines()
     shapePreviewLines.clear();
 }
 
+void PictureScene::updateArcPreview(const QPointF &scenePos)
+{
+    if (activeTool != TOOL_ARC || pathPoints.isEmpty()) {
+        if (arcPreview)
+            arcPreview->hide();
+        clearShapePreviewLines();
+        return;
+    }
+
+    QPointF currentTikz = snappedArcPoint(sceneToTikz(scenePos));
+    CoordinateHandle *handle = handleAt(scenePos);
+    if (handle)
+        currentTikz = QPointF(coordinates[handle->index()].x, coordinates[handle->index()].y);
+
+    clearShapePreviewLines();
+
+    QPen guidePen(QColor(180, 70, 20), 1.2, Qt::DashLine);
+    guidePen.setCosmetic(true);
+
+    QPointF centerTikz = pathPoints.first();
+    QPointF centerScene = tikzToScene(centerTikz.x(), centerTikz.y());
+    QPointF currentScene = tikzToScene(currentTikz.x(), currentTikz.y());
+
+    QGraphicsLineItem *currentRadius = addLine(QLineF(centerScene, currentScene), guidePen);
+    currentRadius->setZValue(4);
+    shapePreviewLines.append(currentRadius);
+
+    if (pathPoints.size() < 2) {
+        if (arcPreview)
+            arcPreview->hide();
+        return;
+    }
+
+    QPointF startTikz = pathPoints.at(1);
+    QPointF startScene = tikzToScene(startTikz.x(), startTikz.y());
+    QGraphicsLineItem *startRadius = addLine(QLineF(centerScene, startScene), guidePen);
+    startRadius->setZValue(4);
+    shapePreviewLines.append(startRadius);
+
+    double radius = QLineF(centerTikz, startTikz).length();
+    if (radius <= 0.0001) {
+        if (arcPreview)
+            arcPreview->hide();
+        return;
+    }
+
+    double startAngle = qRadiansToDegrees(qAtan2(startTikz.y() - centerTikz.y(),
+                                                startTikz.x() - centerTikz.x()));
+    double endAngle = qRadiansToDegrees(qAtan2(currentTikz.y() - centerTikz.y(),
+                                              currentTikz.x() - centerTikz.x()));
+    double span = endAngle - startAngle;
+    while (span > 180.0)
+        span -= 360.0;
+    while (span <= -180.0)
+        span += 360.0;
+
+    double radiusScene = qAbs(radius * tikzPictureScale) * pixelsPerCentimeter;
+    QRectF arcRect(centerScene.x() - radiusScene,
+                   centerScene.y() - radiusScene,
+                   2 * radiusScene,
+                   2 * radiusScene);
+
+    QPainterPath path(startScene);
+    path.arcTo(arcRect, startAngle, span);
+    arcPreview->setPath(path);
+    arcPreview->show();
+}
+
+void PictureScene::addArcPoint(const QPointF &tikzPoint)
+{
+    QPointF snapped = pathPoints.isEmpty() ? snappedTikzPoint(tikzPoint) : snappedArcPoint(tikzPoint);
+    pathPoints.append(snapped);
+    addPathPreviewNode(snapped);
+
+    if (pathPoints.size() == 1) {
+        emit statusMessage("Arc/Pie center added " + modifiedCoordinate(snapped) + ". Click the arc start point.", false);
+        update();
+    } else if (pathPoints.size() == 2) {
+        emit statusMessage("Arc/Pie start added " + modifiedCoordinate(snapped) + ". Click the end point; hold Ctrl for pie.", false);
+    } else {
+        finishArc(snapped, false);
+    }
+}
+
+void PictureScene::finishArc(const QPointF &endPoint, bool makePie)
+{
+    if (pathPoints.size() < 2) {
+        clearArcState();
+        return;
+    }
+
+    QPointF center = pathPoints.first();
+    QPointF start = pathPoints.at(1);
+    QPointF end = snappedArcPoint(endPoint);
+    double radius = QLineF(center, start).length();
+    if (radius <= 0.0001) {
+        emit statusMessage("Arc radius is too small.", true);
+        clearArcState();
+        return;
+    }
+
+    double startAngle = qRadiansToDegrees(qAtan2(start.y() - center.y(), start.x() - center.x()));
+    double endAngle = qRadiansToDegrees(qAtan2(end.y() - center.y(), end.x() - center.x()));
+    double span = endAngle - startAngle;
+    while (span > 180.0)
+        span -= 360.0;
+    while (span <= -180.0)
+        span += 360.0;
+    endAngle = startAngle + span;
+
+    QString startPiece = formatCoordinate(start.x(), start.y());
+    QString centerPiece = formatCoordinate(center.x(), center.y());
+    QString arc = QString(" arc (%1:%2:%3)")
+            .arg(QString::number(startAngle, 'f', 2))
+            .arg(QString::number(endAngle, 'f', 2))
+            .arg(QString::number(radius, 'f', 2));
+
+    QString command = "\\draw" + commandOptions(edgeStyle) + " ";
+    if (makePie)
+        command += centerPiece + " -- " + startPiece + arc + " -- cycle;";
+    else
+        command += startPiece + arc + ";";
+
+    emit tikzCommandRequested(command);
+    clearArcState();
+}
+
+void PictureScene::clearArcState()
+{
+    pathPoints.clear();
+    if (arcPreview)
+        arcPreview->hide();
+    clearShapePreviewLines();
+    clearToolPreview();
+}
+
 void PictureScene::updateEllipsePreview(const QPointF &scenePos, Qt::KeyboardModifiers modifiers)
 {
     QPointF endPoint = scenePos;
@@ -590,13 +1737,20 @@ void PictureScene::syncHandleSelection()
 
 void PictureScene::selectHandlesInRect(const QRectF &rect, bool additive)
 {
-    if (!additive)
-        selectedHandles.clear();
-
     QRectF normalized = rect.normalized();
     for (int i = 0; i < handles.size(); ++i) {
-        if (normalized.contains(handles[i]->pos()))
+        if (!handles[i] || !handles[i]->isVisible())
+            continue;
+
+        bool nowSelected = handles[i]->sceneBoundingRect().intersects(normalized);
+        bool shouldBeSelected = nowSelected;
+        if (additive)
+            shouldBeSelected = nowSelected ? !selectedHandlesBak.contains(i) : selectedHandlesBak.contains(i);
+
+        if (shouldBeSelected)
             selectedHandles.insert(i);
+        else
+            selectedHandles.remove(i);
     }
 
     syncHandleSelection();
@@ -669,25 +1823,26 @@ void PictureScene::updatePathRubberLine(const QPointF &scenePos)
 void PictureScene::updateToolCursor()
 {
     Qt::CursorShape cursor = Qt::ArrowCursor;
-    Qt::CursorShape handleCursor = Qt::OpenHandCursor;
     if (activeTool == TOOL_NODE
             || activeTool == TOOL_PATH
             || activeTool == TOOL_SMOOTH
             || activeTool == TOOL_BEZIER
             || activeTool == TOOL_RECTANGLE
             || activeTool == TOOL_ELLIPSE
+            || activeTool == TOOL_ARC
+            || activeTool == TOOL_ARC_EDIT
             || activeTool == TOOL_GRID) {
         cursor = Qt::CrossCursor;
-        handleCursor = cursor;
     } else if (activeTool == TOOL_EDGE) {
         cursor = Qt::UpArrowCursor;
-        handleCursor = cursor;
     }
 
     for (QGraphicsView *view : views())
         view->viewport()->setCursor(cursor);
     for (CoordinateHandle *handle : handles)
-        handle->setCursor(QCursor(handleCursor));
+        handle->unsetCursor();
+    for (CoordinateHandle *handle : arcHandles)
+        handle->unsetCursor();
 }
 
 void PictureScene::addPathPoint(const QPointF &tikzPoint)
@@ -1178,16 +2333,71 @@ CoordinateHandle *PictureScene::handleAt(const QPointF &scenePos) const
 {
     for (QGraphicsItem *item : items(scenePos)) {
         CoordinateHandle *handle = dynamic_cast<CoordinateHandle*>(item);
-        if (handle)
+        if (handle && handle->index() < ArcHandleBase)
             return handle;
     }
 
-    return 0;
+    CoordinateHandle *nearestHandle = 0;
+    qreal nearestDistance = CoordinateHandleRadius;
+    QGraphicsView *view = views().isEmpty() ? 0 : views().first();
+    QPointF cursorPixel = view ? QPointF(view->mapFromScene(scenePos)) : scenePos;
+    for (CoordinateHandle *handle : handles) {
+        if (!handle || !handle->isVisible())
+            continue;
+        QPointF handlePixel = view ? QPointF(view->mapFromScene(handle->scenePos())) : handle->scenePos();
+        qreal distance = QLineF(cursorPixel, handlePixel).length();
+        if (distance <= nearestDistance) {
+            nearestDistance = distance;
+            nearestHandle = handle;
+        }
+    }
+
+    return nearestHandle;
+}
+
+CoordinateHandle *PictureScene::arcHandleAt(const QPointF &scenePos) const
+{
+    int arcIndex = -1;
+    int pointIndex = -1;
+    for (QGraphicsItem *item : items(scenePos)) {
+        CoordinateHandle *handle = dynamic_cast<CoordinateHandle*>(item);
+        if (handle && decodeArcHandleIndex(handle->index(), arcIndex, pointIndex))
+            return handle;
+    }
+
+    CoordinateHandle *nearestHandle = 0;
+    qreal nearestDistance = CoordinateHandleRadius;
+    QGraphicsView *view = views().isEmpty() ? 0 : views().first();
+    QPointF cursorPixel = view ? QPointF(view->mapFromScene(scenePos)) : scenePos;
+    for (CoordinateHandle *handle : arcHandles) {
+        if (!handle || !handle->isVisible())
+            continue;
+        if (!decodeArcHandleIndex(handle->index(), arcIndex, pointIndex))
+            continue;
+        QPointF handlePixel = view ? QPointF(view->mapFromScene(handle->scenePos())) : handle->scenePos();
+        qreal distance = QLineF(cursorPixel, handlePixel).length();
+        if (distance <= nearestDistance) {
+            nearestDistance = distance;
+            nearestHandle = handle;
+        }
+    }
+
+    return nearestHandle;
+}
+
+bool PictureScene::anyHandleAt(const QPointF &scenePos) const
+{
+    return handleAt(scenePos) || arcHandleAt(scenePos);
 }
 
 void PictureScene::mousePressEvent(QGraphicsSceneMouseEvent *event)
 {
     toolPressOrigin = event->scenePos();
+
+    if ((activeTool == TOOL_MOVE || activeTool == TOOL_ARC_EDIT) && arcHandleAt(event->scenePos())) {
+        QGraphicsScene::mousePressEvent(event);
+        return;
+    }
 
     if ((activeTool == TOOL_RECTANGLE || activeTool == TOOL_GRID || activeTool == TOOL_ELLIPSE)
             && event->button() == Qt::LeftButton) {
@@ -1218,9 +2428,18 @@ void PictureScene::mousePressEvent(QGraphicsSceneMouseEvent *event)
         return;
     }
 
-    bool handleUnderCursor = handleAt(event->scenePos()) != 0;
+    CoordinateHandle *handleUnderCursor = handleAt(event->scenePos());
+    if (event->button() == Qt::LeftButton && handleUnderCursor) {
+        QGraphicsScene::mousePressEvent(event);
+        return;
+    }
 
     if (event->button() == Qt::LeftButton && !handleUnderCursor) {
+        if (!(event->modifiers() & Qt::ControlModifier)) {
+            selectedHandles.clear();
+            syncHandleSelection();
+        }
+        selectedHandlesBak = selectedHandles;
         selectionOrigin = event->scenePos();
         selectingByArea = true;
         selectionRect->setRect(QRectF(selectionOrigin, selectionOrigin));
@@ -1234,8 +2453,42 @@ void PictureScene::mousePressEvent(QGraphicsSceneMouseEvent *event)
 
 void PictureScene::mouseMoveEvent(QGraphicsSceneMouseEvent *event)
 {
+    if (!event->buttons()) {
+        Qt::CursorShape cursor = Qt::ArrowCursor;
+        if (activeTool == TOOL_MOVE && handleAt(event->scenePos()))
+            cursor = Qt::OpenHandCursor;
+        else if (activeTool == TOOL_ARC_EDIT && arcHandleAt(event->scenePos()))
+            cursor = Qt::OpenHandCursor;
+        else if (activeTool == TOOL_NODE
+                 || activeTool == TOOL_PATH
+                 || activeTool == TOOL_SMOOTH
+                 || activeTool == TOOL_BEZIER
+                 || activeTool == TOOL_RECTANGLE
+                 || activeTool == TOOL_ELLIPSE
+                 || activeTool == TOOL_ARC
+                 || activeTool == TOOL_ARC_EDIT
+                 || activeTool == TOOL_GRID)
+            cursor = Qt::CrossCursor;
+        else if (activeTool == TOOL_EDGE)
+            cursor = Qt::UpArrowCursor;
+
+        for (QGraphicsView *view : views())
+            view->viewport()->setCursor(cursor);
+    }
+
+    if (activeTool == TOOL_ARC_EDIT) {
+        QGraphicsScene::mouseMoveEvent(event);
+        return;
+    }
+
     if (activeTool == TOOL_PATH || activeTool == TOOL_SMOOTH || activeTool == TOOL_BEZIER) {
         updatePathRubberLine(event->scenePos());
+        event->accept();
+        return;
+    }
+
+    if (activeTool == TOOL_ARC) {
+        updateArcPreview(event->scenePos());
         event->accept();
         return;
     }
@@ -1254,6 +2507,7 @@ void PictureScene::mouseMoveEvent(QGraphicsSceneMouseEvent *event)
 
     if (selectingByArea) {
         selectionRect->setRect(QRectF(selectionOrigin, event->scenePos()).normalized());
+        selectHandlesInRect(selectionRect->rect(), event->modifiers() & Qt::ControlModifier);
         event->accept();
         return;
     }
@@ -1263,6 +2517,11 @@ void PictureScene::mouseMoveEvent(QGraphicsSceneMouseEvent *event)
 
 void PictureScene::mouseReleaseEvent(QGraphicsSceneMouseEvent *event)
 {
+    if (activeTool == TOOL_ARC_EDIT) {
+        QGraphicsScene::mouseReleaseEvent(event);
+        return;
+    }
+
     if (activeTool != TOOL_MOVE) {
         if (activeTool == TOOL_RECTANGLE || activeTool == TOOL_GRID) {
             if (event->button() == Qt::RightButton) {
@@ -1313,6 +2572,13 @@ void PictureScene::mouseReleaseEvent(QGraphicsSceneMouseEvent *event)
             return;
         }
 
+        if (event->button() == Qt::RightButton && activeTool == TOOL_ARC) {
+            clearArcState();
+            emit statusMessage("Arc/Pie cancelled.", false);
+            event->accept();
+            return;
+        }
+
         if (event->button() == Qt::RightButton && activeTool == TOOL_BEZIER) {
             finishBezierPath();
             emit defaultToolRequested();
@@ -1334,7 +2600,11 @@ void PictureScene::mouseReleaseEvent(QGraphicsSceneMouseEvent *event)
         if (event->button() == Qt::LeftButton
                 && QLineF(toolPressOrigin, event->scenePos()).length() < 4.0) {
             CoordinateHandle *handle = handleAt(event->scenePos());
-            if (handle && (activeTool == TOOL_EDGE || activeTool == TOOL_PATH || activeTool == TOOL_SMOOTH || activeTool == TOOL_BEZIER)) {
+            if (handle && (activeTool == TOOL_EDGE
+                           || activeTool == TOOL_PATH
+                           || activeTool == TOOL_SMOOTH
+                           || activeTool == TOOL_BEZIER
+                           || activeTool == TOOL_ARC)) {
                 handlePressed(handle->index(), event->modifiers());
                 event->accept();
                 return;
@@ -1358,6 +2628,11 @@ void PictureScene::mouseReleaseEvent(QGraphicsSceneMouseEvent *event)
                 addPathPoint(tikzPoint);
             } else if (activeTool == TOOL_BEZIER) {
                 addBezierPoint(tikzPoint);
+            } else if (activeTool == TOOL_ARC) {
+                if (pathPoints.size() >= 2)
+                    finishArc(tikzPoint, event->modifiers() & Qt::ControlModifier);
+                else
+                    addArcPoint(tikzPoint);
             }
         }
 
@@ -1368,8 +2643,6 @@ void PictureScene::mouseReleaseEvent(QGraphicsSceneMouseEvent *event)
     if (selectingByArea && event->button() == Qt::LeftButton) {
         selectingByArea = false;
         selectionRect->hide();
-        selectHandlesInRect(QRectF(selectionOrigin, event->scenePos()),
-                            event->modifiers() & Qt::ControlModifier);
         event->accept();
         return;
     }
@@ -1379,6 +2652,15 @@ void PictureScene::mouseReleaseEvent(QGraphicsSceneMouseEvent *event)
 
 void PictureScene::mouseDoubleClickEvent(QGraphicsSceneMouseEvent *event)
 {
+    int arcPoint = arcPointAt(event->scenePos());
+    if (event->button() == Qt::LeftButton && arcPoint >= 0) {
+        arcEditHandlesVisible = true;
+        rebuildOverlay();
+        emit statusMessage("Arc edit handles shown. Drag an arc point to update radius and angle.", false);
+        event->accept();
+        return;
+    }
+
     if ((activeTool == TOOL_PATH || activeTool == TOOL_SMOOTH) && event->button() == Qt::LeftButton) {
         finishPath(true);
         emit defaultToolRequested();
@@ -1393,11 +2675,39 @@ void PictureScene::mouseDoubleClickEvent(QGraphicsSceneMouseEvent *event)
         return;
     }
 
+    if (activeTool == TOOL_ARC && event->button() == Qt::LeftButton) {
+        if (pathPoints.size() >= 2) {
+            QPointF tikzPoint = snappedTikzPoint(sceneToTikz(event->scenePos()));
+            finishArc(tikzPoint, event->modifiers() & Qt::ControlModifier);
+            emit defaultToolRequested();
+        }
+        event->accept();
+        return;
+    }
+
     QGraphicsScene::mouseDoubleClickEvent(event);
 }
 
 void PictureScene::handleMoved(int index, QPointF scenePos)
 {
+    if (index == ignoredDragHandle)
+        return;
+
+    int arcIndex = -1;
+    int pointIndex = -1;
+    if (decodeArcHandleIndex(index, arcIndex, pointIndex)) {
+        QPointF tikzPoint = snappedTikzPoint(sceneToTikz(scenePos));
+        QPointF scenePoint = tikzToScene(tikzPoint.x(), tikzPoint.y());
+        for (CoordinateHandle *handle : arcHandles) {
+            if (handle->index() == index) {
+                handle->setPos(scenePoint);
+                handle->setToolTip(formatCoordinate(tikzPoint.x(), tikzPoint.y()));
+                break;
+            }
+        }
+        return;
+    }
+
     if (index < 0 || index >= coordinates.size())
         return;
 
@@ -1421,6 +2731,18 @@ void PictureScene::handleMoved(int index, QPointF scenePos)
 
 void PictureScene::handleDragFinished(int index, QPointF scenePos)
 {
+    if (index == ignoredDragHandle) {
+        ignoredDragHandle = -1;
+        return;
+    }
+
+    int arcIndex = -1;
+    int pointIndex = -1;
+    if (decodeArcHandleIndex(index, arcIndex, pointIndex)) {
+        finishArcHandleDrag(index, scenePos);
+        return;
+    }
+
     if (index < 0 || index >= coordinates.size())
         return;
 
@@ -1442,7 +2764,7 @@ void PictureScene::handleDragFinished(int index, QPointF scenePos)
                         coordinates[selectedIndex].y + shift.y());
         starts.append(coordinates[selectedIndex].start);
         lengths.append(coordinates[selectedIndex].length);
-        replacements.append(formatCoordinate(shifted.x(), shifted.y()));
+        replacements.append(replacementForCoordinate(coordinates[selectedIndex], shifted));
     }
 
     if (starts.size() == 1) {
@@ -1454,6 +2776,11 @@ void PictureScene::handleDragFinished(int index, QPointF scenePos)
 
 void PictureScene::handlePressed(int index, Qt::KeyboardModifiers modifiers)
 {
+    int arcIndex = -1;
+    int pointIndex = -1;
+    if (decodeArcHandleIndex(index, arcIndex, pointIndex))
+        return;
+
     if (index < 0 || index >= coordinates.size())
         return;
 
@@ -1499,13 +2826,27 @@ void PictureScene::handlePressed(int index, Qt::KeyboardModifiers modifiers)
         return;
     }
 
+    if (activeTool == TOOL_ARC) {
+        QPointF point(coordinates[index].x, coordinates[index].y);
+        if (pathPoints.size() >= 2)
+            finishArc(point, modifiers & Qt::ControlModifier);
+        else
+            addArcPoint(point);
+        emit sourceCoordinateSelected(coordinates[index].start, coordinates[index].length);
+        return;
+    }
+
     if (activeTool != TOOL_MOVE)
         return;
 
-    if (modifiers & Qt::ControlModifier)
+    if (modifiers & Qt::ControlModifier) {
+        bool wasSelected = selectedHandles.contains(index);
         toggleHandle(index);
-    else if (!selectedHandles.contains(index))
+        if (wasSelected)
+            ignoredDragHandle = index;
+    } else if (!selectedHandles.contains(index)) {
         selectHandle(index, true);
+    }
 
     emit sourceCoordinateSelected(coordinates[index].start, coordinates[index].length);
 }

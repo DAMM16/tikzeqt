@@ -28,6 +28,7 @@ public:
 public slots:
     void copyLineAware();
     void cutLineAware();
+    void paste();
     void toggleCommentSelection();
     void setMultiLineEditEnabled(bool enabled);
     void setSearchText(const QString &text);
@@ -61,13 +62,22 @@ private:
     bool hasMultiBlockSelection() const;
     QString currentLineForClipboard() const;
     void removeCurrentLine();
+    void copyMultiCursorAware();
+    void cutMultiCursorAware();
+    QString cursorLineForClipboard(const QTextCursor &cursor) const;
+    void removeCursorLine(QTextCursor &cursor);
     void insertTextInSelectedBlocks(const QString &text);
+    bool insertTextsInSelectedBlocks(const QVector<QString> &texts);
     void backspaceInSelectedBlocks();
+    bool moveCurrentLineBlock(bool down);
+    bool addVerticalSecondaryCursor(bool down);
+    QTextCursor cursorAtBlockColumn(const QTextBlock &block, int column) const;
     void addSecondaryCursor(const QTextCursor &cursor);
     void addNextOccurrenceCursor();
     void clearSecondaryCursors();
     bool hasMultiCursorState() const;
     void applyTextToCursors(const QString &text);
+    void applyTextsToCursors(const QVector<QString> &texts);
     void applyBackspaceToCursors();
     void applyDeleteToCursors();
     bool moveAllCursors(QTextCursor::MoveOperation operation, QTextCursor::MoveMode mode);

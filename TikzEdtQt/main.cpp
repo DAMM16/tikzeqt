@@ -3,6 +3,7 @@
 #include "pdfimageprovider.h"
 #include "teglobals.h"
 #include <QApplication>
+#include <QFileInfo>
 #include <QTimer>
 
 int main(int argc, char *argv[])
@@ -21,9 +22,11 @@ int main(int argc, char *argv[])
             &PdfImageProvider::Instance, SLOT(pdfReady(CompilationResult)) );
 
     w.show();
-    w.StatusMessage("Welcome to TikzEdt", false);
+    w.StatusMessage("Welcome to TikzEqt", false);
     w.StatusMessage("Application directory is "+TEGlobals::Instance.getAppDirectory(), false);
     w.StatusMessage("Settings directory is "+TEGlobals::Instance.getSettingsDirectory(), false);
+    if (argc > 1 && QFileInfo::exists(QString::fromLocal8Bit(argv[1])))
+        w.openFileFromPath(QString::fromLocal8Bit(argv[1]));
     QTimer::singleShot(0, &w, SLOT(ScheduleRecompile()));
     return a.exec();
 }

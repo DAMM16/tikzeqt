@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(TikzEdtQt VERSION 0.1 LANGUAGES CXX)
+project(TikzEqt VERSION 0.1 LANGUAGES CXX)
 
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
@@ -12,7 +12,7 @@ find_package(Qt5 REQUIRED COMPONENTS Core Gui Widgets Xml Svg)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(POPPLER_QT5 REQUIRED IMPORTED_TARGET poppler-qt5)
 
-add_executable(TikzEdtQt
+add_executable(TikzEqt
     main.cpp
     mainwindow.cpp
     mycodeeditor.cpp
@@ -26,21 +26,21 @@ add_executable(TikzEdtQt
     TEResources.qrc
 )
 
-target_include_directories(TikzEdtQt PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_compile_definitions(TikzEdtQt PRIVATE TIKZEDT_REPO_DIR="${CMAKE_CURRENT_SOURCE_DIR}/..")
+target_include_directories(TikzEqt PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_definitions(TikzEqt PRIVATE TIKZEDT_REPO_DIR="${CMAKE_CURRENT_SOURCE_DIR}/..")
 
-add_custom_command(TARGET TikzEdtQt POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:TikzEdtQt>/Editor"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:TikzEdtQt>/Snippets"
+add_custom_command(TARGET TikzEqt POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:TikzEqt>/Editor"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:TikzEqt>/Snippets"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_CURRENT_SOURCE_DIR}/../TikzEdt/Editor/TheSnippets.xml"
-            "$<TARGET_FILE_DIR:TikzEdtQt>/Editor/TheSnippets.xml"
+            "$<TARGET_FILE_DIR:TikzEqt>/Editor/TheSnippets.xml"
     COMMAND ${CMAKE_COMMAND} -E copy_directory
             "${CMAKE_CURRENT_SOURCE_DIR}/images/snippets/img"
-            "$<TARGET_FILE_DIR:TikzEdtQt>/Snippets/img"
+            "$<TARGET_FILE_DIR:TikzEqt>/Snippets/img"
 )
 
-target_link_libraries(TikzEdtQt
+target_link_libraries(TikzEqt
     PRIVATE
         Qt5::Core
         Qt5::Gui
@@ -50,4 +50,4 @@ target_link_libraries(TikzEdtQt
         PkgConfig::POPPLER_QT5
 )
 
-install(TARGETS TikzEdtQt RUNTIME DESTINATION bin)
+install(TARGETS TikzEqt RUNTIME DESTINATION bin)

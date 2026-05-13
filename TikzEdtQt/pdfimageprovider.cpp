@@ -9,8 +9,9 @@ PdfImageProvider::PdfImageProvider(QObject *parent) :
     QObject(parent)
 {
     doc = 0;
-    theresolution=240;
+    theresolution=360;
     document_id = 0;
+    current_page = 0;
 }
 
 PdfImageProvider::~PdfImageProvider()
@@ -28,13 +29,32 @@ qreal PdfImageProvider::resolution() const
     return theresolution;
 }
 
+int PdfImageProvider::currentPage() const
+{
+    return current_page;
+}
+
+int PdfImageProvider::pageCount() const
+{
+    return doc ? doc->numPages() : 0;
+}
+
 void PdfImageProvider::render()
 {
     if (doc)
     {
-        Poppler::Page *page = doc->page(0);
+        int pages = pageCount();
+        if (pages <= 0) {
+            emit statusMessage("PDF has no pages.", true);
+            emit pageChanged(0, 0);
+            return;
+        }
+
+        current_page = qBound(0, current_page, pages - 1);
+        Poppler::Page *page = doc->page(current_page);
         if (!page) {
             emit statusMessage("PDF has no pages.", true);
+            emit pageChanged(0, pages);
             return;
         }
 
@@ -42,10 +62,13 @@ void PdfImageProvider::render()
         delete page;
 
         emit pixmapReady(QPixmap::fromImage(image));
-        emit statusMessage("rendered pdf", false);
+        emit pageChanged(current_page + 1, pages);
+        emit statusMessage("rendered pdf page " + QString::number(current_page + 1)
+                           + "/" + QString::number(pages), false);
     }
     else
     {
+        emit pageChanged(0, 0);
 
         //emit pixmapReady(QPixmap::fromImage(image));
     }
@@ -67,6 +90,7 @@ bool PdfImageProvider::setDocument(const QString &filePath)
         delete oldDocument;
         doc->setRenderHint(Poppler::Document::Antialiasing);
         doc->setRenderHint(Poppler::Document::TextAntialiasing);
+        current_page = qBound(0, current_page, qMax(0, pageCount() - 1));
 
         render();
     } else {
@@ -86,9 +110,40 @@ void PdfImageProvider::setDocumentId(int id)
         {
             delete doc;
             doc = 0;
+            current_page = 0;
             render();
         }
     }
+}
+
+void PdfImageProvider::showPage(int page)
+{
+    if (!doc) {
+        current_page = 0;
+        emit pageChanged(0, 0);
+        return;
+    }
+
+    int pages = pageCount();
+    int target = page < 0 ? current_page : page;
+    target = qBound(0, target, qMax(0, pages - 1));
+    if (target == current_page && pages > 0) {
+        emit pageChanged(current_page + 1, pages);
+        return;
+    }
+
+    current_page = target;
+    render();
+}
+
+void PdfImageProvider::showNextPage()
+{
+    showPage(current_page + 1);
+}
+
+void PdfImageProvider::showPreviousPage()
+{
+    showPage(current_page - 1);
 }
 
 void PdfImageProvider::pdfReady(CompilationResult res)

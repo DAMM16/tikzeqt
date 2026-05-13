@@ -18,6 +18,7 @@ struct CompileJob
 
     int document_id = 0;
     int job_id = 0;
+    bool beamerMode = false;
     QString code;
     QString file;
 
@@ -65,7 +66,7 @@ protected:
     int jobId = 0;
 
     void startPendingJob();
-    QString buildTexDocument(const QString &code) const;
+    QString buildTexDocument(const QString &code, bool beamerMode) const;
 
 
 

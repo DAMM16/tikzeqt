@@ -6,8 +6,10 @@
 #include <QGraphicsObject>
 #include <QGraphicsEllipseItem>
 #include <QGraphicsLineItem>
+#include <QGraphicsPathItem>
 #include <QGraphicsRectItem>
 #include <QHash>
+#include <QPainterPath>
 #include <QSet>
 #include <QVector>
 
@@ -31,6 +33,25 @@ struct TikzCoordinateRef
     int length = 0;
     double x = 0;
     double y = 0;
+    double localX = 0;
+    double localY = 0;
+    QPointF base;
+    QPointF transformOffset;
+    QString modifier;
+    QString name;
+    bool named = false;
+    bool editable = true;
+};
+
+struct TikzArcRef
+{
+    int start = 0;
+    int length = 0;
+    QString options;
+    QPointF center;
+    QPointF startPoint;
+    QPointF endPoint;
+    bool pie = false;
 };
 
 class CoordinateHandle : public QGraphicsObject
@@ -40,6 +61,7 @@ public:
     CoordinateHandle(int index, QGraphicsItem *parent = 0);
 
     QRectF boundingRect() const;
+    QPainterPath shape() const;
     void paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget);
     void setSelectedVisual(bool selected);
     int index() const;
@@ -57,6 +79,8 @@ protected:
 private:
     int coordinateIndex;
     bool isSelected = false;
+    bool dragMovedEnough = false;
+    QPointF dragPressScenePos;
 };
 
 class PictureScene : public QGraphicsScene
@@ -67,11 +91,17 @@ public:
     void setSourceCode(const QString &code);
     void setGridEnabled(bool enabled);
     void setGridStep(double step);
+    void setArcPolarGridEnabled(bool enabled);
+    void setArcPolarAngleStep(double angle);
     void setRenderResolution(double dpi);
+    void setBeamerMode(bool enabled);
+    void setBeamerPage(int page);
+    void setShowAllBeamerNodes(bool enabled);
     void setActiveTool(WysiwygToolType tool);
     void setNodeStyle(const QString &style);
     void setEdgeStyle(const QString &style);
     void setCoordinateModifier(const QString &modifier);
+    void setVerticesVisible(bool visible);
     bool completeActiveToolForExit();
 
 signals:
@@ -91,18 +121,24 @@ public slots:
 protected:
     QGraphicsPixmapItem *pdfView;
     QVector<TikzCoordinateRef> coordinates;
+    QVector<TikzArcRef> arcs;
     QVector<CoordinateHandle*> handles;
+    QVector<CoordinateHandle*> arcHandles;
     QVector<QGraphicsLineItem*> gridLines;
     QVector<QGraphicsLineItem*> toolPreviewLines;
     QVector<QGraphicsLineItem*> shapePreviewLines;
     QVector<QGraphicsItem*> bezierOverlayItems;
+    QVector<QGraphicsItem*> arcEditGuideItems;
     QGraphicsLineItem *pathRubberLine = 0;
+    QGraphicsPathItem *arcPreview = 0;
     QVector<QGraphicsEllipseItem*> pathPreviewNodes;
     QVector<QGraphicsEllipseItem*> bezierControlPreviews;
     QSet<int> selectedHandles;
+    QSet<int> selectedHandlesBak;
     QGraphicsRectItem *selectionRect = 0;
     QGraphicsRectItem *rectanglePreview = 0;
     QGraphicsEllipseItem *ellipsePreview = 0;
+    QGraphicsRectItem *pageBorder = 0;
     QPointF selectionOrigin;
     QPointF toolPressOrigin;
     QPointF rectangleStartPoint;
@@ -128,22 +164,50 @@ protected:
     QString edgeStyle;
     QString coordinateModifier;
     bool gridEnabled = true;
+    bool verticesVisible = true;
+    bool beamerMode = false;
+    bool showAllBeamerNodes = false;
+    int beamerPage = 1;
+    int ignoredDragHandle = -1;
+    bool arcEditHandlesVisible = false;
+    bool arcPolarGridEnabled = false;
     double gridStep = 0.5;
+    double arcPolarAngleStep = 15.0;
     double pixelsPerCentimeter = 240.0 / 2.54;
+    double tikzPictureScale = 1.0;
     WysiwygToolType activeTool = TOOL_MOVE;
 
+    QPointF beamerPreviewOffsetCm() const;
+    QPointF scaledTikzPoint(const QPointF &point) const;
+    QPointF unscaledTikzPoint(const QPointF &point) const;
     QPointF tikzToScene(double x, double y) const;
     QPointF sceneToTikz(const QPointF &scenePoint) const;
     QRectF tikzBounds() const;
     QRectF coordinateBounds() const;
     QString formatCoordinate(double x, double y) const;
+    QString replacementForCoordinate(const TikzCoordinateRef &coordinate, const QPointF &absolutePoint) const;
     QPointF snappedTikzPoint(const QPointF &point) const;
+    QPointF snappedArcPoint(const QPointF &point) const;
     void rebuildGrid();
     void clearGrid();
+    void parseArcReferences();
+    QString arcCommand(const TikzArcRef &arc) const;
+    int arcHandleIndex(int arcIndex, int pointIndex) const;
+    bool decodeArcHandleIndex(int index, int &arcIndex, int &pointIndex) const;
+    int arcPointAt(const QPointF &scenePos) const;
+    void rebuildArcHandles();
+    void clearArcHandles();
+    void rebuildArcEditGuides();
+    void clearArcEditGuides();
+    void finishArcHandleDrag(int index, const QPointF &scenePos);
     void updateRectanglePreview(const QPointF &scenePos, Qt::KeyboardModifiers modifiers);
     void finishRectangle(const QPointF &scenePos, Qt::KeyboardModifiers modifiers);
     void updateGridPreviewLines(const QRectF &previewRect);
     void clearShapePreviewLines();
+    void updateArcPreview(const QPointF &scenePos);
+    void addArcPoint(const QPointF &tikzPoint);
+    void finishArc(const QPointF &endPoint, bool makePie);
+    void clearArcState();
     void updateEllipsePreview(const QPointF &scenePos, Qt::KeyboardModifiers modifiers);
     void finishEllipse(const QPointF &scenePos, Qt::KeyboardModifiers modifiers);
     void selectHandle(int index, bool exclusive);
@@ -179,6 +243,8 @@ protected:
                                   QVector<QString> &replacements) const;
     int namingCommandInsertPosition(int index) const;
     CoordinateHandle *handleAt(const QPointF &scenePos) const;
+    CoordinateHandle *arcHandleAt(const QPointF &scenePos) const;
+    bool anyHandleAt(const QPointF &scenePos) const;
 
     void mousePressEvent(QGraphicsSceneMouseEvent *event);
     void mouseMoveEvent(QGraphicsSceneMouseEvent *event);

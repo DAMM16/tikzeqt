@@ -2014,4 +2014,108 @@ child {node {child}}
 \end{tikzpicture}</SampleCode>
     <Dependencies />
   </SnippetsTable>
+
+
+  <SnippetsTable>
+    <ID>130</ID>
+    <Name>Undirected Graph</Name>
+    <Category>Automata and Graph</Category>
+    <Description />
+    <SnippetCode>
+\usetikzlibrary{graphs} % In header 
+\tikzstyle{Vertex} = [circle,draw,minimum size=0.5cm,inner sep = 0pt,ultra thick,orange,fill=orange!20]
+\tikzstyle{Edge} = [ultra thick]
+\tikzstyle{BentEdge} = [->,bend left=20]
+    </SnippetCode>
+    <SampleCode>
+\usetikzlibrary{graphs} % In header 
+\tikzstyle{Vertex} = [circle,draw,minimum size=0.5cm,inner sep = 0pt,ultra thick,orange,fill=orange!20]
+\tikzstyle{Edge} = [ultra thick]
+\tikzstyle{BentEdge} = [->,bend left=20]
+
+\begin{tikzpicture}
+\draw[thick] (-8.00,-8.00) rectangle (8.00,8.00);
+
+\node[Vertex] (a) at (0.50,0.00) {};
+\node[Vertex] (b) at (2.50,0.00) {};
+\node[Vertex] (c) at (1.50,0.50) {};
+
+
+\graph{ 	(a) --[Edge] {(b),(c)},
+	(b) --[Edge] {(c)},
+};
+\end{tikzpicture}
+    </SampleCode>
+    <Dependencies>graphs</Dependencies>
+    <NodeStyle>circle,draw,minimum size=0.5cm,inner sep = 0pt,ultra thick,orange,fill=orange!20</NodeStyle>
+    <EdgeStyle>ultra thick</EdgeStyle>
+  </SnippetsTable>
+  <SnippetsTable>
+    <ID>131</ID>
+    <Name>Directed Graph</Name>
+    <Category>Automata and Graph</Category>
+    <Description />
+    <SnippetCode>
+\definecolor{lavanda}{rgb}{0.72, 0.72, 1.00}
+\usetikzlibrary{graphs} % In header 
+\tikzstyle{Vertex} = [circle,draw,minimum size=0.5cm,inner sep = 0pt,ultra thick,lavanda,fill=lavanda!20]
+\tikzstyle{Edge} = [->,ultra thick]
+\tikzstyle{BentEdge} = [->,bend left=10,ultra thick]
+    </SnippetCode>
+    <SampleCode>
+\definecolor{lavanda}{rgb}{0.72, 0.72, 1.00}
+\usetikzlibrary{graphs} % In header 
+\tikzstyle{Vertex} = [circle,draw,minimum size=0.5cm,inner sep = 0pt,ultra thick,lavanda,fill=lavanda!20]
+\tikzstyle{Edge} = [->,ultra thick]
+\tikzstyle{BentEdge} = [->,bend left=10,ultra thick]
+\begin{tikzpicture}
+\draw[thick] (-8.00,-8.00) rectangle (8.00,8.00);
+
+\node[Vertex] (a) at (0.50,0.00) {};
+\node[Vertex] (b) at (2.50,0.00) {};
+\node[Vertex] (c) at (1.50,0.50) {};
+
+
+\graph{ 	
+	(a) --[BentEdge] {(c)},
+	(c) --[BentEdge] {(b)},
+	(b) --[BentEdge] {(a)},
+};
+\end{tikzpicture}
+    </SampleCode>
+    <Dependencies>graphs</Dependencies>
+    <NodeStyle>circle,draw,minimum size=0.5cm,inner sep = 0pt,ultra thick,lavanda,fill=lavanda!20</NodeStyle>
+    <EdgeStyle>->,ultra thick</EdgeStyle>
+  </SnippetsTable>
+
+
+  <SnippetsTable>
+    <ID>132</ID>
+    <Name>Finite Automata</Name>
+    <Category>Automata and Graph</Category>
+    <Description />
+    <SnippetCode>
+\usetikzlibrary{automata} % In header 
+\definecolor{verdeoliva}{rgb}{0.00, 0.56, 0.32}
+    </SnippetCode>
+    <SampleCode>
+\usetikzlibrary{automata} % In header. See https://latexdraw.com/automata-diagrams-in-latex/
+\definecolor{verdeoliva}{rgb}{0.00, 0.56, 0.32}
+\begin{tikzpicture}[shorten >=.5pt,auto]
+  \tikzstyle{every state}=[draw=verdeoliva,fill=verdeoliva!20,ultra thick]
+    \node[state,initial]   (q_1) at(1,0) {$q_1$};
+    \node[state,accepting] (q_2) at(2.50,0.00) {$q_2$};
+    \node[state]           (q_3) at(4.00,0.00) {$q_3$};
+
+    \draw (q_1) edge[ultra thick,loop above]    node {}    (   );
+    \draw (q_1) edge[ultra thick,->,bend left]  node {}    (q_2);
+    \draw (q_2) edge[ultra thick,->,bend left]  node {}    (q_3);
+    \draw (q_2) edge[ultra thick,loop above]    node {}    (   );
+    \draw (q_3) edge[ultra thick,->,bend left]  node {}  (q_2);
+\end{tikzpicture}
+    </SampleCode>
+    <Dependencies>automata</Dependencies>
+    <NodeStyle>draw=verdeoliva,fill=verdeoliva!20,ultra thick</NodeStyle>
+    <EdgeStyle></EdgeStyle>
+  </SnippetsTable>
 </SnippetsDataSet>

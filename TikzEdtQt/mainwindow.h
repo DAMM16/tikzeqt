@@ -12,8 +12,11 @@ class MainWindow;
 
 class QAction;
 class QActionGroup;
+class QCheckBox;
+class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
+class QPushButton;
 class QToolBar;
 class QTreeWidget;
 class QTreeWidgetItem;
@@ -26,6 +29,7 @@ class MainWindow : public QMainWindow
 public:
     explicit MainWindow(QWidget *parent = 0);
     ~MainWindow();
+    bool openFileFromPath(const QString &fileName);
 
 protected:
     void keyPressEvent(QKeyEvent *event);
@@ -48,6 +52,13 @@ private slots:
     void on_actionCut_triggered();
     void on_actionCopy_triggered();
     void on_actionPaste_triggered();
+    void NewInNewInstance();
+    void OpenInNewInstance();
+    void SavePdf();
+    void SavePdfAs();
+    void ExportFile();
+    void Undo();
+    void Redo();
     void ProcessRunningChanged(bool running);
     void PreviewReady(const QPixmap &pixmap);
     void SourceCoordinateChanged(int start, int length, const QString &replacement);
@@ -58,7 +69,10 @@ private slots:
     void InsertTikzCommand(const QString &command);
     void GridEnabledChanged(bool enabled);
     void GridStepChanged(double step);
+    void ArcPolarGridChanged(bool enabled);
+    void ArcPolarAngleChanged(double angle);
     void RenderResolutionChanged(double dpi);
+    void OverlayEnabledChanged(bool enabled);
     void ZoomIn();
     void ZoomOut();
     void ZoomFit();
@@ -71,6 +85,11 @@ private slots:
     void ScheduleRecompile();
     void ActivateDefaultTool();
     void ExitActiveTool();
+    void BeamerModeChanged(bool enabled);
+    void BeamerPageChanged(int currentPage, int pageCount);
+    void ShowAllBeamerNodesChanged(bool enabled);
+    void ShowPreviousBeamerPage();
+    void ShowNextBeamerPage();
     void ShowFindBar();
     void HideFindBar();
     void FindTextChanged(const QString &text);
@@ -93,14 +112,25 @@ private:
     QLineEdit *snippetFilter = 0;
     QTreeWidget *snippetList = 0;
     QPlainTextEdit *snippetPreview = 0;
+    QCheckBox *beamerModeCheck = 0;
+    QCheckBox *beamerAllNodesCheck = 0;
+    QLabel *beamerPageLabel = 0;
+    QPushButton *beamerPreviousButton = 0;
+    QPushButton *beamerNextButton = 0;
 
     bool loadFile(const QString &fileName);
     bool saveFile(const QString &fileName);
     bool saveCurrentFile();
+    bool exportToFile(const QString &fileName);
+    bool compilePdfToFile(const QString &fileName);
+    bool compileTex4htToFile(const QString &fileName);
+    QString exportTexDocument(bool tex4ht) const;
     void updateWindowTitle();
     void selectSourceRange(int start, int length);
+    void configureMainMenuAndToolBar();
     void addUbuntuEditingControls();
     void addWysiwygToolBar();
+    void addBeamerToolBar();
     void addEditorActions();
     void addFindBar();
     void addSnippetsPanel();
@@ -124,6 +154,8 @@ private:
     Qt::CursorShape previewCursorShape() const;
     void applyPreviewCursor();
     void scheduleRecompile();
+    QString beamerTexDocument(const QString &code) const;
+    void updateBeamerPageControls(int currentPage = -1, int pageCount = -1);
 };
 
 #endif // MAINWINDOW_H

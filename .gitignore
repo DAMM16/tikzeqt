@@ -37,6 +37,7 @@ TikzEdtQt/moc_*.cpp
 TikzEdtQt/qrc_*.cpp
 TikzEdtQt/ui_*.h
 TikzEdtQt/TikzEdtQt
+TikzEdtQt/TikzEqt
 
 # Ignore generated LaTeX/precompiled-header files.
 pcheaders.tex
